@@ -1,7 +1,7 @@
 import { serviceDay } from '@cp/shared';
 import { describe, expect, it } from 'vitest';
 import { parseTimetable, type Timetable } from '../src/cp.ts';
-import { applyRead, backoff, believable, callBudget, clockAt, expired, lisbonTick, planRun, postpone, scheduleOf, serviceDayStart, watched, type Run } from '../src/rules.ts';
+import { applyRead, backoff, believable, clockAt, expired, lisbonTick, planRun, postpone, scheduleOf, serviceDayStart, watched, type Run } from '../src/rules.ts';
 import real from './fixtures.json' with { type: 'json' };
 
 const DAY = '2026-12-16';
@@ -245,5 +245,4 @@ describe('postponing with the live feed', () => {
 
 describe('pacing', () => {
 	it('backs off exponentially up to a limit', () => expect([0, 1, 2, 3, 9, 5000].map((n) => backoff(5, n, 120))).toEqual([5, 10, 20, 40, 120, 120]));
-	it('slows down when the quota runs out', () => expect([null, 2000, 199, 0].map(callBudget)).toEqual([25, 25, 12, 12]));
 });

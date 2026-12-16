@@ -271,7 +271,7 @@ describe('upstream trouble', () => {
 		const before = cp.calls.timetable;
 		await until('04:32');
 		expect(cp.calls.timetable).toBe(before);
-		await until('04:35');
+		await until('04:36');
 		expect(rows('SELECT count(*) AS n FROM trips')).toEqual([{ n: 40 }]);
 		expect(health()).toMatchObject({ ok: true, consecutiveFailures: 0 });
 	});

@@ -242,10 +242,11 @@ function mergeStops(before: readonly StopRecord[], now: readonly TimetableStop[]
 export const backoff = (base: number, fails: number, cap: number) => Math.min(cap, base * 2 ** Math.min(fails, 12));
 
 /**
- * CP calls per tick. The quota (x-ratelimit-limit: 2000, shared with the visitors of www.cp.pt) is
- * advisory: CP keeps answering at 0. Go at half speed while it is nearly used up.
+ * CP calls per tick. Twelve cost about 16 ms of CPU on Cloudflare (measured 2026-12-16), which is already
+ * over the 10 ms the Free plan nominally allows, and a day needs far fewer than 12 a minute. CP's quota
+ * (x-ratelimit-limit: 2000, shared with the visitors of www.cp.pt) is another reason to go slowly.
  */
-export const callBudget = (quota: number | null) => (quota !== null && quota < 200 ? 12 : 25);
+export const CALLS_PER_TICK = 12;
 
 /** UTC ISO instant at which serviceDay() turns to `date`. */
 export const serviceDayStart = (date: string) => new Date(lisbonTick(date, SERVICE_DAY_START_HOUR * 60) * 60_000).toISOString();

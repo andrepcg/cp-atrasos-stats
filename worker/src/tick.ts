@@ -7,7 +7,7 @@ import { cpClient, fetchKeys, sameKeys, type CpClient, type Keys, type Timetable
 import { UpstreamError } from './http.ts';
 import { fetchVehicles, FRESH_MIN, LIVE_EVERY_MIN, summarise, type DayCount, type Snapshot } from './live.ts';
 import { readMemory, safeParse, type Memory } from './memory.ts';
-import { applyRead, backoff, callBudget, clockAt, expired, planRun, plausibleDates, postpone, settledSignature, unfinished, watched, type Clock, type NewRun, type Run } from './rules.ts';
+import { applyRead, backoff, CALLS_PER_TICK, clockAt, expired, planRun, plausibleDates, postpone, settledSignature, unfinished, watched, type Clock, type NewRun, type Run } from './rules.ts';
 import {
 	addToRoster,
 	claimTick,
@@ -277,7 +277,7 @@ class Tick {
 	private async trains(statements: D1PreparedStatement[]): Promise<void> {
 		const { db, clock, memory, result } = this;
 		if (!memory.listSuccess) throw new UpstreamError('CP trains', 'no list yet');
-		const budget = callBudget(memory.quota);
+		const budget = CALLS_PER_TICK;
 		const liveTrains = this.freshSnapshot()?.trains ?? {};
 		const date = clock.smallHours ?? clock.day;
 
