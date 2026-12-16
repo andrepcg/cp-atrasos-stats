@@ -1,0 +1,247 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/archivo/wdth.css';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/*
+ * Two hues carry data: blue = on time, vermilion = late (more ink = later).
+ * Light is the printed timetable. Dark is the departure board: there the ramp runs from dim to
+ * lit, so "worse" is always the step that stands out most from the background.
+ */
+:root {
+	color-scheme: light;
+	--paper: #ffffff;
+	--paper-2: #f0f3f8;
+	--ink: #0f1a33;
+	--ink-2: #4d5870;
+	--rule: #d3dae6;
+	--rule-strong: #0f1a33;
+	--control: #7c879e;
+	--plate: #0f1a33;
+	--plate-2: #17233f;
+	--plate-ink: #ffffff;
+	--plate-ink-2: #b4c0d8;
+	--focus: #2c5fc4;
+	--good: #2450ab;
+	--bad: #a8330e;
+
+	--delay-0: #2c5fc4;
+	--delay-1: #f5a37c;
+	--delay-2: #e36a35;
+	--delay-3: #b83a12;
+	--delay-4: #701c06;
+
+	--heat-0: #fdeee6;
+	--heat-1: #fbd0b9;
+	--heat-2: #f5a37c;
+	--heat-3: #e36a35;
+	--heat-4: #b83a12;
+	--heat-5: #701c06;
+	--heat-ink-0: #0f1a33;
+	--heat-ink-1: #0f1a33;
+	--heat-ink-2: #0f1a33;
+	--heat-ink-3: #0f1a33;
+	--heat-ink-4: #ffffff;
+	--heat-ink-5: #ffffff;
+
+	--cancel: #6b7488;
+	--hatch: #c3ccdb;
+}
+:root[data-theme='dark'] {
+	color-scheme: dark;
+	--paper: #0e1424;
+	--paper-2: #182138;
+	--ink: #eef2fa;
+	--ink-2: #a3afc7;
+	--rule: #2b3653;
+	--rule-strong: #c9d3e8;
+	--control: #6f7c99;
+	--plate: #05080f;
+	--plate-2: #121a2d;
+	--plate-ink: #ffffff;
+	--plate-ink-2: #a3afc7;
+	--focus: #8fb2f7;
+	--good: #8fb2f7;
+	--bad: #f9a57e;
+
+	--delay-0: #4a7fe0;
+	--delay-1: #9a3d1c;
+	--delay-2: #cf5a2b;
+	--delay-3: #f58a57;
+	--delay-4: #ffc9ab;
+
+	--heat-0: #2a2230;
+	--heat-1: #5c2a1f;
+	--heat-2: #9a3d1c;
+	--heat-3: #cf5a2b;
+	--heat-4: #f58a57;
+	--heat-5: #ffc9ab;
+	--heat-ink-0: #eef2fa;
+	--heat-ink-1: #eef2fa;
+	--heat-ink-2: #ffffff;
+	--heat-ink-3: #05080f;
+	--heat-ink-4: #05080f;
+	--heat-ink-5: #05080f;
+
+	--cancel: #8390ab;
+	--hatch: #3d4a6b;
+}
+
+@theme inline {
+	--font-sans: 'Archivo Variable', 'Arial Narrow', Arial, sans-serif;
+	--color-paper: var(--paper);
+	--color-paper-2: var(--paper-2);
+	--color-ink: var(--ink);
+	--color-ink-2: var(--ink-2);
+	--color-rule: var(--rule);
+	--color-rule-strong: var(--rule-strong);
+	--color-control: var(--control);
+	--color-plate: var(--plate);
+	--color-plate-2: var(--plate-2);
+	--color-plate-ink: var(--plate-ink);
+	--color-plate-ink-2: var(--plate-ink-2);
+	--color-good: var(--good);
+	--color-bad: var(--bad);
+	--color-delay-0: var(--delay-0);
+	--color-delay-1: var(--delay-1);
+	--color-delay-2: var(--delay-2);
+	--color-delay-3: var(--delay-3);
+	--color-delay-4: var(--delay-4);
+	--color-cancel: var(--cancel);
+}
+
+@layer base {
+	html {
+		background: var(--paper);
+		color: var(--ink);
+		font-family: var(--font-sans);
+		-webkit-text-size-adjust: 100%;
+		scroll-padding-top: 1rem;
+	}
+	body {
+		font-size: 1rem;
+		line-height: 1.5;
+		overflow-wrap: break-word;
+	}
+	h1,
+	h2,
+	h3 {
+		text-wrap: balance;
+	}
+	:focus-visible {
+		outline: 3px solid var(--focus);
+		outline-offset: 2px;
+	}
+	.on-plate :focus-visible {
+		outline-color: #ffffff;
+	}
+	main:focus {
+		outline: none;
+	}
+	button,
+	select,
+	summary,
+	[role='button'] {
+		cursor: pointer;
+	}
+	::selection {
+		background: var(--ink);
+		color: var(--paper);
+	}
+}
+
+@layer components {
+	.page {
+		width: 100%;
+		max-width: 76rem;
+		margin-inline: auto;
+		padding-inline: 1rem;
+	}
+	/* Signage voice: narrow, heavy. Headings, station names, numbers in plates. */
+	.sign {
+		font-stretch: 80%;
+		font-weight: 750;
+		letter-spacing: -0.005em;
+		line-height: 1.1;
+	}
+	.figure {
+		font-stretch: 85%;
+		font-weight: 750;
+		letter-spacing: -0.02em;
+		line-height: 0.95;
+	}
+	.tabular {
+		font-variant-numeric: tabular-nums;
+	}
+	.link {
+		text-decoration: underline;
+		text-decoration-thickness: 1px;
+		text-decoration-color: var(--control);
+		text-underline-offset: 0.2em;
+	}
+	.link:hover {
+		text-decoration-thickness: 2px;
+		text-decoration-color: currentColor;
+	}
+	.control {
+		min-height: 2.75rem;
+		border: 1px solid var(--control);
+		border-radius: 3px;
+		background: var(--paper);
+		color: var(--ink);
+		padding: 0.5rem 0.75rem;
+		font-size: 1rem;
+	}
+	.hatch {
+		background-image: repeating-linear-gradient(135deg, var(--hatch) 0 1.5px, transparent 1.5px 6px);
+	}
+	.hatch-cancel {
+		background-image: repeating-linear-gradient(135deg, var(--cancel) 0 3px, transparent 3px 5px);
+	}
+	/* day with incomplete collection: folded corner */
+	.partial::after {
+		content: '';
+		position: absolute;
+		top: 0;
+		right: 0;
+		border-style: solid;
+		border-width: 0 9px 9px 0;
+		border-color: transparent var(--ink) transparent transparent;
+	}
+	.heat-0 { background: var(--heat-0); color: var(--heat-ink-0); }
+	.heat-1 { background: var(--heat-1); color: var(--heat-ink-1); }
+	.heat-2 { background: var(--heat-2); color: var(--heat-ink-2); }
+	.heat-3 { background: var(--heat-3); color: var(--heat-ink-3); }
+	.heat-4 { background: var(--heat-4); color: var(--heat-ink-4); }
+	.heat-5 { background: var(--heat-5); color: var(--heat-ink-5); }
+}
+
+@media (min-width: 48rem) {
+	.page {
+		padding-inline: 2rem;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation: none !important;
+		/* not a tiny duration: that would make every property of every element transition */
+		transition: none !important;
+		scroll-behavior: auto !important;
+	}
+}
+@media (forced-colors: active) {
+	[data-swatch] {
+		forced-color-adjust: none;
+	}
+}
+/* always the dark steps: the live board has a dark plate in both themes */
+.board {
+	--ink-2: var(--plate-ink-2);
+	--delay-0: #4a7fe0;
+	--delay-1: #9a3d1c;
+	--delay-2: #cf5a2b;
+	--delay-3: #f58a57;
+	--delay-4: #ffc9ab;
+}

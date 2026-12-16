@@ -1,0 +1,13 @@
+# Copy to .dev.vars (git-ignored) for local development.
+# In production each one is a secret: npx wrangler secret put <NAME>
+TRAVEL_API_KEY=
+TRAVEL_CONNECT_ID=
+TRAVEL_CONNECT_SECRET=
+REALTIME_API_KEY=
+REALTIME_CONNECT_ID=
+REALTIME_CONNECT_SECRET=
+USER_AGENT=
+# Bearer token of /export/*. While empty, /export/* refuses every request.
+EXPORT_TOKEN=
+# To run against the local stub (node test/stub-cp.ts), also set:
+# CP_BASE_URL=http://127.0.0.1:8790

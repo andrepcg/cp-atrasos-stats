@@ -1,0 +1,29 @@
+{
+	"$schema": "../node_modules/wrangler/config-schema.json",
+	"name": "cp-atrasos",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-01",
+	// One public origin: no workers.dev URL, no preview URLs.
+	"workers_dev": false,
+	"preview_urls": false,
+	"routes": [{ "pattern": "atrasos.andrepcg.ovh", "custom_domain": true }],
+	"triggers": { "crons": ["* * * * *"] },
+	"observability": { "enabled": true },
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "cp-atrasos",
+			// PLACEHOLDER: replace with the id printed by `wrangler d1 create cp-atrasos`.
+			"database_id": "00000000-0000-0000-0000-000000000000",
+			"migrations_dir": "migrations"
+		}
+	],
+	"assets": {
+		"directory": "../site/dist",
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": ["/api/*", "/export/*"]
+	},
+	// Secrets (see .dev.vars.example) are set with `wrangler secret put`, never here.
+	"vars": { "CP_BASE_URL": "https://api-gateway.cp.pt" }
+}

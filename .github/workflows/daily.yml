@@ -1,0 +1,136 @@
+name: Daily export
+
+on:
+  schedule:
+    # The service day ends at 04:00 Lisbon, which is 03:00 or 04:00 UTC.
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      date:
+        description: Service day to export again (YYYY-MM-DD). Empty = the last two days.
+        required: false
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      healthy: ${{ steps.health.outcome == 'success' }}
+      complete: ${{ steps.export.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Collector health
+        id: health
+        continue-on-error: true
+        run: curl -sS --fail-with-body --max-time 20 --retry 2 https://atrasos.andrepcg.ovh/api/health
+      # A thin or failed day must not block committing whatever was written: "verdict" reports it.
+      - name: Export
+        id: export
+        continue-on-error: true
+        run: |
+          if [[ -z "$DATE" ]]; then
+            node pipeline/src/export.ts --days 2 --data data
+          elif [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            node pipeline/src/export.ts --date "$DATE" --data data
+          else
+            echo "::error::invalid date"; exit 1
+          fi
+        env:
+          DATE: ${{ inputs.date }}
+          EXPORT_BASE_URL: https://atrasos.andrepcg.ovh
+          EXPORT_TOKEN: ${{ secrets.EXPORT_TOKEN }}
+      - name: Commit data
+        run: |
+          gh auth setup-git
+          bash .github/scripts/commit-data.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  deploy:
+    needs: export
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  dataset:
+    needs: export
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node pipeline/src/aggregate.ts --data data --out site/public/agg --parquet .dataset
+      - name: Upload parquet to the rolling release
+        run: |
+          gh release view dataset >/dev/null 2>&1 ||
+            gh release create dataset --latest=false --title 'Dataset' \
+              --notes 'Arquivo completo em Parquet, atualizado todos os dias. Esquema em data/README.md.'
+          gh release upload dataset .dataset/trips.parquet .dataset/stops.parquet --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
+  prune:
+    needs: export
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Delete archived days from D1
+        run: node .github/scripts/prune.mjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  # Ends the run red, so that GitHub emails the owner, after everything else has been published.
+  verdict:
+    needs: export
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "collector healthy: $HEALTHY, export complete: $COMPLETE"
+          [[ "$HEALTHY" == true && "$COMPLETE" == true ]]
+        env:
+          HEALTHY: ${{ needs.export.outputs.healthy }}
+          COMPLETE: ${{ needs.export.outputs.complete }}

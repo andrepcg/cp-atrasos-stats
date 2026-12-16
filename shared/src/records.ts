@@ -24,7 +24,7 @@ export interface TripRecord {
 	originName: string;
 	destinationCode: string;
 	destinationName: string;
-	/** last status reported by CP */
+	/** last status reported by CP, or UNTRACKED when a scheduled train never had real-time data */
 	status: string;
 	/** last trip-level delay reported, seconds */
 	delay: number | null;
@@ -64,13 +64,13 @@ export interface NetworkMinute {
 
 /**
  * Delay a trip is judged by, in seconds: arrival delay at the destination when CP reported it,
- * otherwise the last trip-level delay of a COMPLETED train. Null = not measured.
+ * otherwise the last trip-level delay. Only COMPLETED trips count, because until then the arrival
+ * is a forecast. Null = not measured.
  */
 export function finalDelay(t: Pick<TripRecord, 'status' | 'delay' | 'stops' | 'destinationCode'>): number | null {
-	if (t.status === 'CANCELLED') return null;
+	if (t.status !== 'COMPLETED') return null;
 	const last = t.stops.findLast((s) => s.code === t.destinationCode) ?? t.stops.at(-1);
-	if (last?.arrDelay != null) return last.arrDelay;
-	return t.status === 'COMPLETED' ? t.delay : null;
+	return last?.arrDelay ?? t.delay;
 }
 
 /** data/trips/YYYY/YYYY-MM-DD.csv, sorted by train_number. Booleans are 0/1, missing is empty. */
