@@ -1,0 +1,25 @@
+# secrets
+cf_token*
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+
+# deps / build
+node_modules/
+dist/
+.wrangler/
+*.tsbuildinfo
+*.log
+
+# generated: rebuilt from data/ on every deploy
+site/public/agg/
+site/public/dataset/
+# synthetic data for local development, never the real archive
+.synthetic/
+# raw CP responses before trimming
+.raw/
+
+# parquet bundle, published as a GitHub release asset
+.dataset/

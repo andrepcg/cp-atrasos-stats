@@ -1,0 +1,8 @@
+{
+  "name": "@cp/shared",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": { ".": "./src/index.ts", "./*": "./src/*.ts" },
+  "scripts": { "typecheck": "tsc -p .", "test": "vitest run" }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "@cp/pipeline",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "export": "node src/export.ts",
+    "aggregate": "node src/aggregate.ts",
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cp/shared": "*",
+    "@duckdb/node-api": "^2.0.1-r.1"
+  }
+}
