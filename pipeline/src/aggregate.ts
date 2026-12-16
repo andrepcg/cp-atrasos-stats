@@ -2,9 +2,10 @@
  * Rebuilds every file in shared/src/agg.ts, plus a parquet copy of the archive, from the CSVs.
  *   node pipeline/src/aggregate.ts [--data data] [--out site/public/agg] [--parquet .dataset]
  */
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import {
@@ -47,6 +48,11 @@ const FULL_COVERAGE = 0.9;
 const RANKING_ROWS = 10;
 const WORST_RUNS = 50;
 const STATION_TRAINS = 50;
+
+/** Subfolders of the output. Everything in them, and nothing outside of them, may be deleted as stale. */
+const DIRS = ['hourly', 'trains', 'stations', 'days'] as const;
+/** Inside the output folder, so that moving files is a rename, and ignored by git like the rest. */
+const STAGING = '.next';
 
 /** Station codes become file names. "index" would overwrite the list of stations. */
 const SAFE_CODE = `(regexp_full_match(station_code, '[A-Za-z0-9-]{1,32}') AND lower(station_code) <> 'index')`;
@@ -156,6 +162,24 @@ const COUNTS = `
 /** Needs `bin` as well. */
 const HIST = `[${HIST_EDGES_MIN.map((_, i) => `(count(*) FILTER (bin = ${i}))::INTEGER`).join(', ')}] AS hist`;
 
+/**
+ * The value on the latest run date, NULLs ignored. `tie` decides when one date has several, which
+ * would otherwise depend on thread timing.
+ */
+const latest = (value: string, tie: string) => `arg_max(${value}, {day: run_date, tie: ${tie}}) FILTER (${value} IS NOT NULL)`;
+
+/** Replaces `to`. On Windows that fails for a moment while somebody reads the old file. */
+async function move(from: string, to: string) {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return renameSync(from, to);
+		} catch (e) {
+			if (attempt === 10 || !['EPERM', 'EACCES', 'EBUSY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+			await sleep(20 * attempt);
+		}
+	}
+}
+
 /** UTC milliseconds of a full hour on the Lisbon clock; the first one when it happens twice. */
 export function lisbonHour(date: string, hour: number): number {
 	const utc = Date.parse(`${date}T${String(hour).padStart(2, '0')}:00:00Z`);
@@ -201,6 +225,7 @@ export interface AggregateResult {
 
 export async function aggregate(options: AggregateOptions): Promise<AggregateResult> {
 	const tmp = mkdtempSync(join(tmpdir(), 'cp-aggregate-'));
+	const staging = join(options.out, STAGING);
 	try {
 		// on disk, so that tables are compressed and big sorts can spill
 		const instance = await DuckDBInstance.create(join(tmp, 'work.duckdb'), {
@@ -217,6 +242,7 @@ export async function aggregate(options: AggregateOptions): Promise<AggregateRes
 			instance.closeSync();
 		}
 	} finally {
+		rmSync(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 		rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 }
@@ -301,9 +327,10 @@ async function build(
 		{ name: 'stops', columns: STOP_COLUMNS, order: 'run_date, train_number, seq' },
 	]) {
 		const file = join(parquet, `${name}.parquet`);
-		rmSync(file, { force: true });
+		const partial = `${file}.tmp`;
 		await run(`COPY (SELECT ${columns.join(', ')} FROM ${name}_raw ORDER BY ${order})
-			TO ${str(slashes(file))} (FORMAT parquet, COMPRESSION zstd)`);
+			TO ${str(slashes(partial))} (FORMAT parquet, COMPRESSION zstd)`);
+		await move(partial, file);
 		step(`${name}.parquet ${mib(statSync(file).size)}`);
 	}
 
@@ -316,15 +343,15 @@ async function build(
 	const [orphans] = await all<{ rows: number }>(`SELECT count(*)::INTEGER AS rows
 		FROM stops_raw s ANTI JOIN trips t ON t.run_date = s.run_date AND t.n = s.train_number`);
 	if (orphans!.rows) warn(`${orphans!.rows} stop(s) without a matching trip left out`);
-	// A stop is judged by its arrival, at the origin by its departure. As for trips, nothing of a
-	// cancelled train counts as measured, so cancelled and measured never overlap.
+	// A stop is judged by its arrival, at the origin by its departure. As for trips, only COMPLETED
+	// trains count as measured: in the others, stops not reached yet hold forecasts.
 	await run(`CREATE TABLE stops AS SELECT
 		s.run_date, s.train_number AS n, s.seq, s.station_code AS code, t.wd, t.cancelled,
 		s.scheduled_arrival AS arr, s.scheduled_departure AS dep,
 		CASE WHEN s.seq = 1 THEN coalesce(s.scheduled_departure, s.scheduled_arrival)
 			ELSE coalesce(s.scheduled_arrival, s.scheduled_departure) END AS hm,
 		${hourOf('hm')} AS hour,
-		CASE WHEN t.cancelled THEN NULL WHEN s.seq = 1 THEN s.dep_delay_s ELSE s.arr_delay_s END AS delay,
+		CASE WHEN t.status <> 'COMPLETED' OR t.cancelled THEN NULL WHEN s.seq = 1 THEN s.dep_delay_s ELSE s.arr_delay_s END AS delay,
 		${binOf('delay')} AS bin
 		FROM stops_raw s JOIN trips t ON t.run_date = s.run_date AND t.n = s.train_number
 		WHERE ${SAFE_CODE}`);
@@ -338,7 +365,7 @@ async function build(
 		FROM ${csv(NETWORK_COLUMNS, NETWORK_TYPES, files('network'))} WHERE ts IS NOT NULL`);
 
 	// Codes are kept as recorded, names are the most recent ones known for a code.
-	await run(`CREATE TABLE services AS SELECT svc AS code, coalesce(arg_max(service_name, run_date), svc) AS name
+	await run(`CREATE TABLE services AS SELECT svc AS code, coalesce(${latest('service_name', 'service_name')}, svc) AS name
 		FROM trips GROUP BY svc`);
 	const stationsCsv = join(data, 'stations.csv');
 	const hasStations = statSync(stationsCsv, { throwIfNoEntry: false }) !== undefined;
@@ -346,7 +373,7 @@ async function build(
 	await run(`CREATE TABLE stations AS
 		WITH listed AS (SELECT code, any_value(name) AS name, any_value(lat) AS lat, any_value(lon) AS lon
 				FROM ${csv(STATION_COLUMNS, STATION_TYPES, hasStations ? [stationsCsv] : [])} WHERE code IS NOT NULL GROUP BY code),
-			seen AS (SELECT code, arg_max(name, run_date) AS name FROM (
+			seen AS (SELECT code, ${latest('name', 'name')} AS name FROM (
 				SELECT o AS code, origin_name AS name, run_date FROM trips
 				UNION ALL SELECT dst, destination_name, run_date FROM trips) GROUP BY code),
 			used AS (SELECT DISTINCT code FROM stops)
@@ -355,12 +382,12 @@ async function build(
 	step('names resolved');
 
 	// ── output ───────────────────────────────────────────────────────────────────────────────
-	// Cleaned only now, so that an unreadable archive leaves the previous output alone, and by
-	// name, so that a wrong --out cannot delete anything else.
-	for (const name of ['meta.json', 'overview.json', 'daily.json', 'routes.json', 'hourly', 'trains', 'stations', 'days']) {
-		rmSync(join(out, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-	}
-	for (const dir of ['hourly', 'trains', 'stations', 'days']) mkdirSync(join(out, dir), { recursive: true });
+	// Everything goes to a staging folder first: a failure leaves the previous output alone, and
+	// whoever reads the output meanwhile always finds a complete file.
+	const staging = join(out, STAGING);
+	rmSync(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	for (const dir of DIRS) mkdirSync(join(staging, dir), { recursive: true });
+	const written: string[] = [];
 	const result: AggregateResult = { files: 0, bytes: 0, largest: { file: '', bytes: 0 }, warnings };
 	const write = (file: string, content: unknown) => {
 		const body = Buffer.from(JSON.stringify(content));
@@ -368,7 +395,8 @@ async function build(
 		if (++result.files > MAX_FILES) throw new Error(`more than ${MAX_FILES} output files`);
 		result.bytes += body.length;
 		if (body.length > result.largest.bytes) result.largest = { file, bytes: body.length };
-		writeFileSync(join(out, file), body);
+		writeFileSync(join(staging, file), body);
+		written.push(file);
 	};
 
 	// coverage, one row per calendar day
@@ -404,14 +432,16 @@ async function build(
 			FROM trips GROUP BY run_date, svc ORDER BY run_date, svc`),
 	} satisfies DailyFile);
 
-	for await (const { k, rows } of groups<{ row: HourlyRow }>(`
+	const hourly = await grouped<{ row: HourlyRow }>(`
 		SELECT strftime(run_date, '%Y-%m') AS k, run_date::VARCHAR AS date, svc, hour, count(*)::INTEGER AS trips,
 			(count(*) FILTER (cancelled))::INTEGER AS cancelled, count(d)::INTEGER AS measured,
 			(count(*) FILTER (d < ${ON_TIME_LIMIT_S}))::INTEGER AS on_time, coalesce(sum(d), 0)::DOUBLE AS sum_delay
-		FROM trips WHERE hour IS NOT NULL GROUP BY run_date, svc, hour ORDER BY run_date, svc, hour`)) {
-		write(`hourly/${k}.json`, {
-			month: String(k),
-			rows: rows.map((r) => Object.values(r) as unknown as HourlyRow),
+		FROM trips WHERE hour IS NOT NULL GROUP BY run_date, svc, hour ORDER BY run_date, svc, hour`);
+	// months without any data are written too, so that every month between two dates can be fetched
+	for (const month of new Set(calendar.map((d) => d.slice(0, 7)))) {
+		write(`hourly/${month}.json`, {
+			month,
+			rows: (hourly.get(month) ?? []).map((r) => Object.values(r) as unknown as HourlyRow),
 		} satisfies HourlyFile);
 	}
 	const [unscheduled] = await all<{ rows: number }>('SELECT count(*)::INTEGER AS rows FROM trips WHERE hour IS NULL');
@@ -492,7 +522,7 @@ async function build(
 			`SELECT code AS k, wd AS i, ${COUNTS} FROM stops GROUP BY code, wd ORDER BY code, wd`,
 		);
 		const worst = await grouped<{ n: number; time: string | null; measured: number; onTime: number; avgDelay: number }>(`
-			WITH m AS (SELECT code, n, arg_max(hm, run_date) AS time, count(d)::INTEGER AS measured,
+			WITH m AS (SELECT code, n, ${latest('hm', '-seq')} AS time, count(d)::INTEGER AS measured,
 					(count(*) FILTER (d < ${ON_TIME_LIMIT_S}))::INTEGER AS on_time, avg(d) AS mean
 				FROM stops GROUP BY code, n HAVING count(d) >= ${MIN_SAMPLE})
 			SELECT code AS k, n, time, measured, on_time AS "onTime", round(mean)::INTEGER AS "avgDelay" FROM m
@@ -577,7 +607,6 @@ async function build(
 	const [totals] = await all<{ trips: number; seen: number }>(
 		'SELECT count(*)::INTEGER AS trips, coalesce(sum(seen), 0)::DOUBLE AS seen FROM trips',
 	);
-	// last, so that its presence means the output is complete
 	write('meta.json', {
 		generatedAt: now.toISOString(),
 		synthetic: isSynthetic(data),
@@ -589,6 +618,16 @@ async function build(
 			FROM trips JOIN services s ON s.code = svc GROUP BY svc ORDER BY count(*) DESC, svc`),
 		days: coverage,
 	} satisfies MetaFile);
+
+	// meta.json was written last and is moved last, so its presence means the output is complete
+	for (const dir of DIRS) mkdirSync(join(out, dir), { recursive: true });
+	for (const file of written) await move(join(staging, file), join(out, file));
+	const current = new Set(written);
+	for (const dir of DIRS) {
+		for (const name of readdirSync(join(out, dir))) {
+			if (!current.has(`${dir}/${name}`)) rmSync(join(out, dir, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		}
+	}
 	if (result.files > MAX_FILES * 0.75) warn(`${result.files} files, the limit is ${MAX_FILES}`);
 	step(`done: ${result.files} files, ${mib(result.bytes)}, largest ${result.largest.file} ${mib(result.largest.bytes)}`);
 	return result;

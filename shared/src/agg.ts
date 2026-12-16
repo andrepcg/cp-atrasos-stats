@@ -46,7 +46,7 @@ export interface OverviewFile {
 	all: Metrics;
 	last7: Metrics;
 	last30: Metrics;
-	/** previous window of the same length, for deltas; null when not fully covered */
+	/** previous window of the same length, for deltas; null when it has a missing day */
 	prev7: Metrics | null;
 	prev30: Metrics | null;
 	/** rankings over the last 30 days, 10 rows each, MIN_SAMPLE applied */
@@ -141,7 +141,8 @@ export interface TrainFile {
 }
 
 /**
- * Station metrics count STOPS, judged by arrival delay (departure delay at the origin).
+ * Station metrics count STOPS, judged by arrival delay (departure delay at the origin), and only
+ * those of COMPLETED trains are measured, because stops not reached yet hold forecasts.
  * `trips` = scheduled stops, those of cancelled trains included.
  */
 export interface StationSummary extends Omit<Metrics, 'hist'> {

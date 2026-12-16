@@ -201,7 +201,7 @@ describe('a small hand-computed archive', () => {
 		expect(cancelled.runs).toEqual([{ date: '2026-01-05', status: 'CANCELLED', delay: null, maxDelay: 500 }]);
 	});
 
-	it('stations: arrival delay, departure at the origin, nothing from cancelled trains', () => {
+	it('stations: arrival delay, departure at the origin, nothing from cancelled or unfinished trains', () => {
 		const { stations } = read<StationsFile>('stations/index.json');
 		expect(stations.map((s) => [s.code, s.name, s.lat])).toEqual([
 			['94-1', 'Alfa, Nova', 41.5],
@@ -218,22 +218,22 @@ describe('a small hand-computed archive', () => {
 			lon: -8,
 			trips: 4,
 			cancelled: 1,
-			measured: 2,
-			onTime: 2,
-			avgDelay: 85,
-			medianDelay: 85,
-			p90Delay: 113,
+			measured: 1,
+			onTime: 1,
+			avgDelay: 120,
+			medianDelay: 120,
+			p90Delay: 120,
 			maxDelay: 120,
 		});
-		expect(s.hist).toEqual(hist({ 1: 1, 3: 1 }));
+		expect(s.hist).toEqual(hist({ 3: 1 }));
 		expect(s.hours).toHaveLength(24);
 		expect(s.hours[8]).toEqual({ trips: 2, cancelled: 1, measured: 1, onTime: 1, avgDelay: 120, medianDelay: 120, p90Delay: 120, maxDelay: 120 });
-		expect(s.hours[0]).toMatchObject({ trips: 2, cancelled: 0, measured: 1, avgDelay: 50 });
+		expect(s.hours[0]).toMatchObject({ trips: 2, cancelled: 0, measured: 0, avgDelay: null });
 		expect(s.hours[9]).toEqual(NONE);
 		expect(s.weekdays.map((w) => w.trips)).toEqual([3, 1, 0, 0, 0, 0, 0]);
 		expect(s.days).toEqual([
 			{ date: '2026-01-05', trips: 3, cancelled: 1, measured: 1, onTime: 1, avgDelay: 120 },
-			{ date: '2026-01-06', trips: 1, cancelled: 0, measured: 1, onTime: 1, avgDelay: 50 },
+			{ date: '2026-01-06', trips: 1, cancelled: 0, measured: 0, onTime: 0, avgDelay: null },
 		]);
 		expect(s.trains).toEqual([]); // below MIN_SAMPLE
 	});
@@ -405,6 +405,49 @@ it('keeps rows in order when a query result spans many row groups', async () => 
 	expect(read<TrainFile>('trains/700.json').runs.map((r) => r.delay)).toEqual(Array.from({ length }, (_, i) => length - 1 - i));
 }, 60_000);
 
+describe('statuses, hours and names', () => {
+	it('counts an UNTRACKED trip as a trip, neither cancelled nor measured', async () => {
+		const data = tempDir();
+		const d = '2026-01-05';
+		putDay(data, d, {
+			trips: `${simple(d, 1, 60)}
+				${d},2,1,Um,94-1,A,94-2,B,10:30,11:30,UNTRACKED,0,,,,0,,,2,0,${d}T09:00:00.000Z,${d}T09:00:00.000Z`,
+			stops: `${simpleStops(d, 1, 60)}\n${d},2,1,94-1,,10:30,,,\n${d},2,2,94-2,11:30,,,,`,
+		});
+		const { read } = await build(data);
+		expect(read<OverviewFile>('overview.json').all).toMatchObject({ trips: 2, cancelled: 0, measured: 1, avgDelay: 60 });
+		expect(read<TrainFile>('trains/2.json')).toMatchObject({
+			info: { trips: 1, cancelled: 0, measured: 0, onTime: 0, avgDelay: null },
+			runs: [{ date: d, status: 'UNTRACKED', delay: null, maxDelay: null }],
+		});
+		expect(read<StationFile>('stations/94-2.json').info).toMatchObject({ trips: 2, cancelled: 0, measured: 1 });
+	});
+
+	it('puts a departure after midnight in hour 0 of its run date', async () => {
+		const data = tempDir();
+		const d = '2026-01-05';
+		putDay(data, d, { trips: simple(d, 1, 60).replace('10:00,11:00', '00:10,01:05'), stops: '' });
+		expect((await build(data)).read<HourlyFile>('hourly/2026-01.json').rows).toEqual([[d, '1', 0, 1, 0, 1, 1, 60]]);
+	});
+
+	it('names a code the same way every time when one day has two names', async () => {
+		const data = tempDir();
+		const d = '2026-01-05';
+		// more than one thread's worth of rows
+		const trips = Array.from({ length: 5000 }, (_, i) => simple(d, i + 1, 0).replace(',Um,', i % 2 ? ',Um,' : ',Dois,').replace(',A,', i % 2 ? ',A,' : ',Z,'));
+		putDay(data, d, { trips: trips.join('\n'), stops: '' });
+		const [route] = (await build(data)).read<RoutesFile>('routes.json').routes;
+		expect(route).toMatchObject({ serviceName: 'Um', originName: 'Z', trips: 5000 });
+	});
+
+	it('writes a file for a month without data', async () => {
+		const data = tempDir();
+		for (const d of ['2026-01-31', '2026-03-01']) putDay(data, d, { trips: simple(d, 1, 60), stops: '' });
+		const { read } = await build(data);
+		expect(read('hourly/2026-02.json')).toEqual({ month: '2026-02', rows: [] });
+	});
+});
+
 describe('odd input', () => {
 	it('writes valid files for an empty archive', async () => {
 		const { read, result, out, parquet } = await build(join(tempDir(), 'does-not-exist'));
@@ -451,6 +494,7 @@ describe('odd input', () => {
 		await aggregate({ data: tempDir(), out: join(dir, 'agg'), parquet: join(dir, 'p') });
 		expect(existsSync(join(dir, 'agg/trains/999.json'))).toBe(false);
 		expect(existsSync(join(dir, 'agg/notes.txt'))).toBe(true);
+		expect(existsSync(join(dir, 'agg/.next'))).toBe(false);
 	});
 
 	it('never turns a hostile station code into a path', async () => {

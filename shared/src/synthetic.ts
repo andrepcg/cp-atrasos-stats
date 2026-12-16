@@ -21,6 +21,7 @@ import {
 	toCsv,
 	TRIP_COLUMNS,
 	tripRow,
+	UNTRACKED,
 	weekday,
 	type NetworkMinute,
 	type StationRecord,
@@ -127,20 +128,26 @@ function buildDay(date: string): { trips: TripRecord[]; network: NetworkMinute[]
 					platform: String(1 + Math.floor(rnd() * 6)),
 				};
 			});
+			const trainNumber = line.first + i;
+			const dayNumber = Date.parse(date) / 86_400_000;
+			// derived from the numbers, not from rnd(), so that the other trips stay the same
+			if (trainNumber % 97 === 0 && dayNumber % 9 !== 0) continue; // a train that rarely runs
+			const untracked = !cancelled && (trainNumber * 31 + dayNumber * 17) % 71 === 0;
+			if (untracked) for (const s of stops) s.arrDelay = s.depDelay = null;
 			const origin = byCode.get(stops[0]!.code)!;
 			const dest = byCode.get(stops.at(-1)!.code)!;
 			const seen = stops.flatMap((s) => [s.arrDelay, s.depDelay]).filter((d) => d !== null);
 			const last = seen.at(-1) ?? null;
 			trips.push({
 				runDate: date,
-				trainNumber: line.first + i,
+				trainNumber,
 				serviceCode: line.service[0],
 				serviceName: line.service[1],
 				originCode: origin.code,
 				originName: origin.name,
 				destinationCode: dest.code,
 				destinationName: dest.name,
-				status: cancelled ? 'CANCELLED' : 'COMPLETED',
+				status: cancelled ? 'CANCELLED' : untracked ? UNTRACKED : 'COMPLETED',
 				delay: last,
 				maxDelay: seen.length ? Math.max(...seen) : null,
 				hasDisruptions: bad > 0 || strike,
@@ -150,7 +157,7 @@ function buildDay(date: string): { trips: TripRecord[]; network: NetworkMinute[]
 				firstSeen: at(date, start - 30),
 				lastSeen: at(date, t + Math.max(0, Math.round((last ?? 0) / 60))),
 			});
-			if (!cancelled) live.push({ from: start, to: t, delay: last ?? 0 });
+			if (!cancelled && !untracked) live.push({ from: start, to: t, delay: last ?? 0 });
 		}
 	}
 	const cancelled = trips.filter((t) => t.status === 'CANCELLED').length;
