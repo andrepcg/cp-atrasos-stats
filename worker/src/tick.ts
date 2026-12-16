@@ -2,12 +2,12 @@
  * One collector tick. The live feed and CP are separate: each commits its own results, and neither
  * stops the other. A tick that fetches CP's train list (700 KB of JSON) does nothing else.
  */
-import { parseHm, type TodayResponse } from '@cp/shared';
-import { cpClient, fetchKeys, sameKeys, type CpClient, type Keys, type TimetableAnswer } from './cp.ts';
+import { addDays, parseHm, type TodayResponse } from '@cp/shared';
+import { cpClient, fetchKeys, sameKeys, type CpClient, type Keys, type Timetable, type TimetableAnswer } from './cp.ts';
 import { UpstreamError } from './http.ts';
 import { fetchVehicles, FRESH_MIN, LIVE_EVERY_MIN, summarise, type DayCount, type Snapshot } from './live.ts';
 import { readMemory, safeParse, type Memory } from './memory.ts';
-import { applyRead, backoff, callBudget, clockAt, expired, planRun, plausibleDates, postpone, unfinished, type Clock, type NewRun, type Run } from './rules.ts';
+import { applyRead, backoff, callBudget, clockAt, expired, planRun, plausibleDates, postpone, settledSignature, unfinished, watched, type Clock, type NewRun, type Run } from './rules.ts';
 import {
 	addToRoster,
 	claimTick,
@@ -22,6 +22,7 @@ import {
 	updateTrips,
 	writeNetwork,
 	writeRoster,
+	writeSettled,
 	writeState,
 	writeStations,
 	type RosterEntry,
@@ -38,6 +39,8 @@ const DEADLINE_MS = 40_000;
 const SUSPICIOUS = 5;
 /** Asked again after 10, 20 and 40 min, then given up for the day. */
 const MAX_TRAIN_FAILS = 4;
+/** Longer than any run and its reads. */
+const KEEP_LIVE_READS_MIN = 36 * 60;
 /** A list this much shorter than the last one is taken for a broken answer. */
 const MIN_LIST_SHARE = 0.5;
 
@@ -175,6 +178,7 @@ class Tick {
 			this.snapshot = summary.snapshot;
 			memory.liveSuccess = clock.iso;
 			memory.liveFails = 0;
+			memory.liveReads = [...memory.liveReads.filter((t) => t > clock.tick - KEEP_LIVE_READS_MIN), clock.tick];
 			memory.liveRetry = clock.tick + LIVE_EVERY_MIN;
 			this.result.live = vehicles.length;
 		} catch (e) {
@@ -301,27 +305,34 @@ class Tick {
 		for (const entry of open.slice(0, budget - jobs.length)) jobs.push({ train: entry.trainNumber, date, entry });
 
 		const { answers, error } = await this.ask(jobs);
-		const kinds = [...answers.values()].map((a) => a.kind);
-		result.unusable = kinds.filter((k) => k === 'bad').length;
-		if (result.unusable >= SUSPICIOUS && result.unusable === kinds.length) throw new UpstreamError('CP timetable', 'no usable answers', 500);
+		// "does not run that day" is no answer for a train planned from that day's timetable
+		result.unusable = [...answers].filter(([job, a]) => a.kind === 'bad' || (a.kind === 'off' && job.run)).length;
+		if (result.unusable >= SUSPICIOUS && result.unusable === answers.size) throw new UpstreamError('CP timetable', 'no usable answers', 500);
 
 		const planned: NewRun[] = [];
 		const roster: RosterUpdate[] = [];
-		const liveUp = this.freshSnapshot() !== null;
+		const settled: { trainNumber: number; signature: string | null }[] = [];
+		const read = <T extends Run>(run: T, timetable: Timetable | null): T => {
+			const next = { ...run, ...applyRead(run, timetable, clock.tick, watched(run, memory.liveReads)) };
+			if (next.due === null && timetable) settled.push({ trainNumber: run.trainNumber, signature: settledSignature(timetable) });
+			return next;
+		};
 		for (const [{ train: trainNumber, run, entry }, answer] of answers) {
 			const timetable = answer.kind === 'ok' ? answer.timetable : null;
-			if (run) changed.push(applyRead(run, timetable, clock.tick, liveUp));
+			if (run) changed.push(read(run, timetable));
 			else if (timetable) {
-				let plan = planRun(date, timetable, entry!.services, clock.tick);
+				// a day we know nothing about may have had a run of its own
+				const gapless = entry!.day !== null && entry!.day >= addDays(date, -1);
+				let plan = planRun(date, timetable, entry!.services, clock.tick, { seen: entry!.liveDay === date, settled: gapless ? entry!.settled : null });
 				// already arrived, as on the day of the first deploy: this answer is its final read, too
-				if (clock.tick >= plan.due!) plan = { ...plan, ...applyRead(plan, timetable, clock.tick, liveUp) };
+				if (clock.tick >= plan.due!) plan = read(plan, timetable);
 				planned.push(plan);
 				const { dep, arr } = timetable.stops[0]!;
-				roster.push({ trainNumber, day: date, dep: parseHm(dep ?? arr), fails: 0, retry: 0 });
+				roster.push({ trainNumber, day: date, dep: parseHm(dep ?? arr), fails: 0, retry: 0, forget: true });
 			} else {
 				const fails = answer.kind === 'bad' ? entry!.fails + 1 : 0;
 				const again = fails > 0 && fails < MAX_TRAIN_FAILS;
-				roster.push({ trainNumber, day: again ? null : date, dep: null, fails: again ? fails : 0, retry: again ? clock.tick + backoff(5, fails, 60) : 0 });
+				roster.push({ trainNumber, day: again ? null : date, dep: null, fails: again ? fails : 0, retry: again ? clock.tick + backoff(5, fails, 60) : 0, forget: fails > 0 });
 			}
 		}
 		for (const r of [...changed, ...planned]) {
@@ -334,6 +345,7 @@ class Tick {
 		if (changed.length) statements.push(updateTrips(db, changed, clock.iso));
 		if (postponed.length) statements.push(postponeTrips(db, postponed));
 		if (roster.length) statements.push(updateRoster(db, roster));
+		if (settled.length) statements.push(writeSettled(db, settled));
 
 		if (error) {
 			// What was answered is kept either way. A refusal stops us; one slow answer among good ones does not.

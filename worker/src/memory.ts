@@ -29,6 +29,8 @@ export interface Memory {
 	liveFails: number;
 	/** no live call before this tick */
 	liveRetry: number;
+	/** ticks of the successful reads of the last day or so */
+	liveReads: number[];
 }
 
 const EMPTY: Memory = {
@@ -51,6 +53,7 @@ const EMPTY: Memory = {
 	liveSuccess: null,
 	liveFails: 0,
 	liveRetry: 0,
+	liveReads: [],
 };
 
 export function safeParse<T>(json: string | undefined): T | null {

@@ -43,6 +43,8 @@ import { dayFile, isSynthetic, listDays, REPO_ROOT, type DayKind } from './archi
 /** Cloudflare static assets: 20,000 files per deploy on the free plan, 25 MiB each. */
 const MAX_FILES = 20_000;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
+/** A day on which the outcome of less than this share of the trains is known is "partial", too. */
+const FULL_OUTCOMES = 0.8;
 /** A day with ticks for less than this share of its window is "partial". */
 const FULL_COVERAGE = 0.9;
 const RANKING_ROWS = 10;
@@ -415,10 +417,12 @@ async function build(
 		SELECT c.date::VARCHAR AS date,
 			CASE WHEN NOT has_file THEN 'missing'
 				WHEN coalesce(m.inside, 0) < ${FULL_COVERAGE} * date_diff('minute', window_from, window_to) THEN 'partial'
+				WHEN t.known < ${FULL_OUTCOMES} * t.trips THEN 'partial'
 				ELSE 'ok' END AS status,
 			coalesce(t.trips, 0)::INTEGER AS trips, coalesce(m.minutes, 0)::INTEGER AS minutes
 		FROM calendar c
-		LEFT JOIN (SELECT run_date, count(*) AS trips FROM trips GROUP BY run_date) t ON t.run_date = c.date
+		LEFT JOIN (SELECT run_date, count(*) AS trips, count(*) FILTER (status IN ('COMPLETED', 'CANCELLED', 'UNTRACKED')) AS known
+			FROM trips GROUP BY run_date) t ON t.run_date = c.date
 		LEFT JOIN (SELECT n.date, count(DISTINCT date_trunc('minute', ts)) AS minutes,
 				count(DISTINCT date_trunc('minute', ts)) FILTER (ts >= window_from AND ts < window_to) AS inside
 			FROM network n JOIN calendar w ON w.date = n.date GROUP BY n.date) m ON m.date = c.date

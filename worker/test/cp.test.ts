@@ -181,8 +181,8 @@ describe('timetable', () => {
 		})!;
 		expect(t).toMatchObject({ status: null, delay: null, serviceName: '' });
 		expect(t.stops).toEqual([
-			{ code: 'A', name: '', arr: null, dep: '10:00', arrDelay: null, depDelay: null, platform: null },
-			{ code: 'B', name: '', arr: '10:30', dep: null, arrDelay: null, depDelay: null, platform: '4' },
+			{ code: 'A', name: '', arr: null, dep: '10:00', arrDelay: null, depDelay: null, platform: null, skipped: false },
+			{ code: 'B', name: '', arr: '10:30', dep: null, arrDelay: null, depDelay: null, platform: '4', skipped: false },
 		]);
 		for (const raw of [null, [], 'x', {}, { trainNumber: 7 }, { trainNumber: 7, trainStops: 'x' }, { ...real.completed, trainNumber: -7 }]) {
 			expect(parseTimetable(raw)).toBeNull();

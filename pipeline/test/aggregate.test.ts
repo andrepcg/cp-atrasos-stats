@@ -325,6 +325,15 @@ describe('coverage window', () => {
 		expect(await status('2026-03-29', '2026-03-29T04:00:00Z')).toBe('ok');
 		expect(await status('2026-03-29', '2026-03-29T07:00:00Z')).toBe('partial');
 	});
+
+	it('is partial when it is not known how the trains ended', async () => {
+		const data = tempDir();
+		const date = '2026-01-05';
+		const trips = simple(date, 1, 0).replace('COMPLETED', 'IN_TRANSIT');
+		expect(trips).toContain('IN_TRANSIT');
+		putDay(data, date, { trips, stops: simpleStops(date, 1, 0), network: ticks('2026-01-05T05:00:00Z', 1200) });
+		expect((await build(data)).read<MetaFile>('meta.json').days[0]!.status).toBe('partial');
+	});
 });
 
 describe('windows and rankings', () => {

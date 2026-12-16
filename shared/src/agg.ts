@@ -34,7 +34,8 @@ export interface MetaFile {
 
 export interface DayCoverage {
 	date: string;
-	/** missing: no file. partial: ticks for less than 90% of the 05:00–01:00 Lisbon window. */
+	/** missing: no file. partial: ticks for less than 90% of the 05:00–01:00 Lisbon
+	 * window, or an outcome (arrived, cancelled, untracked) for less than 80% of the trains. */
 	status: 'ok' | 'partial' | 'missing';
 	trips: number;
 	/** collector ticks recorded that day */

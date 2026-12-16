@@ -1,5 +1,5 @@
 /** Every SQL statement of the Worker. Values only ever travel as bound parameters. */
-import { UNTRACKED, type NetworkMinute, type StationRecord, type StopRecord } from '@cp/shared';
+import { RUNNING_STATUSES, UNTRACKED, type NetworkMinute, type StationRecord, type StopRecord } from '@cp/shared';
 import type { ListedTrain, Service } from './cp.ts';
 import type { Vehicle } from './live.ts';
 import type { NewRun, Run } from './rules.ts';
@@ -53,6 +53,11 @@ export interface RosterEntry {
 	trainNumber: number;
 	services: Service[];
 	fails: number;
+	/** last run date that is settled for this number */
+	day: string | null;
+	/** see migrations/0002 */
+	liveDay: string | null;
+	settled: string | null;
 }
 
 /** Takes over CP's list. Unchanged entries cost no write. */
@@ -70,13 +75,22 @@ export function writeRoster(db: D1Database, trains: readonly ListedTrain[]): D1P
 	];
 }
 
-/** Trains that run without being in CP's list get into the roster this way. */
+/**
+ * Notes the trains that are running. Ones that are not in CP's list get into the roster this way, and
+ * ones CP said would not run today are asked about again.
+ */
 export function addToRoster(db: D1Database, vehicles: readonly Vehicle[]): D1PreparedStatement {
-	const rows = vehicles.filter((v) => v.service.code).map((v) => [v.trainNumber, [[v.service.code, v.service.name]]]);
+	const rows = vehicles
+		.filter((v) => v.service.code)
+		.map((v) => [v.trainNumber, [[v.service.code, v.service.name]], RUNNING_STATUSES.includes(v.status) ? v.run : null]);
 	return db
 		.prepare(
-			`INSERT INTO roster (train_number, services_json) SELECT value ->> 0, value -> 1 FROM json_each(?1) WHERE true
-			ON CONFLICT (train_number) DO NOTHING`,
+			`INSERT INTO roster (train_number, services_json, live_day) SELECT value ->> 0, value -> 1, value ->> 2 FROM json_each(?1) WHERE true
+			ON CONFLICT (train_number) DO UPDATE SET live_day = excluded.live_day,
+				day = CASE WHEN roster.day = excluded.live_day AND NOT EXISTS (
+					SELECT 1 FROM trips WHERE run_date = excluded.live_day AND trips.train_number = roster.train_number
+				) THEN NULL ELSE roster.day END
+			WHERE excluded.live_day > ifnull(roster.live_day, '')`,
 		)
 		.bind(JSON.stringify(rows));
 }
@@ -95,7 +109,7 @@ export async function readRoster(
 ): Promise<RosterEntry[]> {
 	const { results, meta } = await db
 		.prepare(
-			`SELECT train_number, services_json, fails FROM roster
+			`SELECT train_number, services_json, fails, day, live_day, settled FROM roster
 			WHERE day IS NOT ?1 AND retry <= ?2 ${o.smallHours ? 'AND dep < 240' : ''}
 			ORDER BY train_number IN (SELECT value FROM json_each(?3)) DESC,
 				CASE WHEN dep IS NULL THEN ${UNKNOWN_DEPARTURE} WHEN dep < 240 THEN dep + 1440 ELSE dep END,
@@ -103,9 +117,16 @@ export async function readRoster(
 			LIMIT ?4`,
 		)
 		.bind(o.date, o.tick, JSON.stringify(o.running), o.limit)
-		.all<{ train_number: number; services_json: string; fails: number }>();
+		.all<{ train_number: number; services_json: string; fails: number; day: string | null; live_day: string | null; settled: string | null }>();
 	meter?.(meta);
-	return results.map((r) => ({ trainNumber: r.train_number, services: JSON.parse(r.services_json) as Service[], fails: r.fails }));
+	return results.map((r) => ({
+		trainNumber: r.train_number,
+		services: JSON.parse(r.services_json) as Service[],
+		fails: r.fails,
+		day: r.day,
+		liveDay: r.live_day,
+		settled: r.settled,
+	}));
 }
 
 export interface RosterUpdate {
@@ -116,15 +137,24 @@ export interface RosterUpdate {
 	dep: number | null;
 	fails: number;
 	retry: number;
+	/** there is, or may be, a new run: what CP said after the previous one no longer counts */
+	forget: boolean;
 }
 
 export function updateRoster(db: D1Database, updates: readonly RosterUpdate[]): D1PreparedStatement {
 	return db
 		.prepare(
-			`UPDATE roster SET day = coalesce(v.value ->> 1, day), dep = coalesce(v.value ->> 2, dep), fails = v.value ->> 3, retry = v.value ->> 4
+			`UPDATE roster SET day = coalesce(v.value ->> 1, day), dep = coalesce(v.value ->> 2, dep), fails = v.value ->> 3, retry = v.value ->> 4,
+				settled = CASE WHEN v.value ->> 5 THEN NULL ELSE settled END
 			FROM json_each(?1) v WHERE train_number = v.value ->> 0`,
 		)
-		.bind(JSON.stringify(updates.map((u) => [u.trainNumber, u.day, u.dep, u.fails, u.retry])));
+		.bind(JSON.stringify(updates.map((u) => [u.trainNumber, u.day, u.dep, u.fails, u.retry, u.forget ? 1 : 0])));
+}
+
+export function writeSettled(db: D1Database, runs: readonly { trainNumber: number; signature: string | null }[]): D1PreparedStatement {
+	return db
+		.prepare('UPDATE roster SET settled = v.value ->> 1 FROM json_each(?1) v WHERE train_number = v.value ->> 0')
+		.bind(JSON.stringify(runs.map((r) => [r.trainNumber, r.signature])));
 }
 
 // ---------------------------------------------------------------- trips

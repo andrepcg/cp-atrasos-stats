@@ -1,7 +1,7 @@
 import { serviceDay } from '@cp/shared';
 import { describe, expect, it } from 'vitest';
 import { parseTimetable, type Timetable } from '../src/cp.ts';
-import { applyRead, backoff, believable, callBudget, clockAt, expired, lisbonTick, planRun, postpone, scheduleOf, serviceDayStart, type Run } from '../src/rules.ts';
+import { applyRead, backoff, believable, callBudget, clockAt, expired, lisbonTick, planRun, postpone, scheduleOf, serviceDayStart, watched, type Run } from '../src/rules.ts';
 import real from './fixtures.json' with { type: 'json' };
 
 const DAY = '2026-12-16';
@@ -59,7 +59,12 @@ describe('schedule', () => {
 	});
 	it('uses summer time', () => {
 		expect(scheduleOf('2026-07-16', [s(null, '10:00'), s('11:00', null)])).toEqual({ depAt: at('09:00', '2026-07-16'), arrAt: at('10:00', '2026-07-16') });
-		expect(lisbonTick('2026-07-16', 4)).toBe(at('03:00', '2026-07-16'));
+		expect(lisbonTick('2026-07-16', 4 * 60)).toBe(at('03:00', '2026-07-16'));
+	});
+	it('follows the clock through the nights it changes', () => {
+		expect(scheduleOf('2026-03-29', [s(null, '00:40'), s('02:10', null)])).toEqual({ depAt: at('00:40', '2026-03-29'), arrAt: at('01:10', '2026-03-29') });
+		expect(scheduleOf('2026-03-28', [s(null, '23:30'), s('02:10', null)])).toEqual({ depAt: at('23:30', '2026-03-28'), arrAt: at('01:10', '2026-03-29') });
+		expect(scheduleOf('2026-10-25', [s(null, '00:40'), s('02:10', null)])).toEqual({ depAt: at('23:40', '2026-10-24'), arrAt: at('02:10', '2026-10-25') });
 	});
 	it('does not take sloppy times for another day', () => {
 		expect(scheduleOf(DAY, [s(null, '10:00'), s('10:20', '10:19'), s('10:30', null)])).toEqual({ depAt: at('10:00'), arrAt: at('10:30') });
@@ -107,15 +112,29 @@ describe('final read', () => {
 			run = applyRead(run, moving(1800), now, true); // overdue without news
 			pauses.push(run.due! - now);
 		}
-		expect(pauses).toEqual([6, 12, 24, 30, 30, 30]);
+		expect(pauses).toEqual([6, 12, 24, 30, 60, 60]);
 	});
 
-	it('gives up four hours after the scheduled arrival', () => {
-		const late = applyRead(plan(), moving(14_000), at('10:33'), true);
-		expect(late.due).toBe(at('14:27'));
-		expect(applyRead(late, moving(15_000), at('14:27'), true).due).toBe(at('14:30'));
-		expect(applyRead(late, moving(15_000), at('14:30'), true)).toMatchObject({ status: 'IN_TRANSIT', due: null });
-		expect(applyRead(late, moving(15_000, { lastStation: '94-30007' }), at('14:30'), true)).toMatchObject({ status: 'COMPLETED', due: null });
+	it('gives up on a running train ten hours after the scheduled arrival', () => {
+		const late = applyRead(plan(), moving(35_600), at('10:33'), true);
+		expect(late.due).toBe(at('20:27'));
+		expect(applyRead(late, moving(36_000), at('20:27'), true).due).toBe(at('20:30'));
+		expect(applyRead(late, moving(36_000), at('20:30'), true)).toMatchObject({ status: 'IN_TRANSIT', due: null });
+		expect(applyRead(late, moving(36_000, { lastStation: '94-30007' }), at('20:30'), true)).toMatchObject({ status: 'COMPLETED', due: null });
+		expect(applyRead(late, moving(0, { status: 'NOT_STARTED' }), at('20:30'), true)).toMatchObject({ status: 'UNTRACKED', due: null });
+	});
+
+	it('keeps asking when CP answers without a timetable', () => {
+		let run = plan();
+		for (const _ of [1, 2, 3, 4]) run = applyRead(run, null, run.due!, true);
+		expect(run).toMatchObject({ status: 'NOT_STARTED', due: at('13:00') });
+		expect(applyRead(run, done, run.due!, true)).toMatchObject({ status: 'COMPLETED', due: null });
+		expect(applyRead(run, null, at('14:30'), true)).toMatchObject({ status: 'UNTRACKED', due: null });
+	});
+
+	it('gives no final delay to a train that skipped its destination', () => {
+		const short = { ...done, stops: done.stops.map((s, i) => (i === done.stops.length - 1 ? { ...s, arrDelay: null, skipped: true } : s)) };
+		expect(applyRead(plan(), short, at('10:44'), true)).toMatchObject({ status: 'COMPLETED', delay: null, due: null });
 	});
 
 	it('asks three times about a train without data, then calls it untracked', () => {
@@ -135,6 +154,12 @@ describe('final read', () => {
 		const cancelled: Run = { ...plan(), status: 'CANCELLED' };
 		expect(applyRead(cancelled, bare, at('10:33'), true)).toMatchObject({ status: 'CANCELLED', due: null });
 		expect(applyRead(cancelled, done, at('10:44'), true)).toMatchObject({ status: 'COMPLETED', due: null });
+		// nothing shows that those delays are today's
+		expect(applyRead({ ...cancelled, overlay: null }, done, at('10:44'), false)).toMatchObject({ status: 'CANCELLED', due: null });
+		// cancelled on its way: CP stays at the last known position
+		const stuck = applyRead(cancelled, moving(60), at('10:33'), true);
+		expect(stuck).toMatchObject({ status: 'CANCELLED', due: at('10:36') });
+		expect(applyRead(stuck, moving(60), at('20:30'), true)).toMatchObject({ status: 'CANCELLED', due: null });
 	});
 
 	it('takes a supression of the whole train as a cancellation, with or without status', () => {
@@ -175,8 +200,19 @@ describe('stale delays', () => {
 	});
 	it('are those that claim an arrival in the future', () => {
 		const midday = plan(bare, at('08:00')); // first deploy: nothing known from before the departure
-		expect(believable(midday, done, at('10:30'), true)).toBe(false);
-		expect(believable(midday, done, at('10:41'), true)).toBe(true);
+		expect(believable(midday, done, at('10:30'), false)).toBe(false);
+		expect(believable(midday, done, at('10:41'), false)).toBe(true);
+	});
+	it('are those of a run planned late that the live feed should have shown', () => {
+		const late = (seen: boolean, settled: string | null) => planRun(DAY, done, [], at('11:00'), { seen, settled });
+		expect(believable(late(false, null), done, at('11:00'), true)).toBe(false);
+		expect(believable(late(true, null), done, at('11:00'), true)).toBe(true);
+		expect(believable(late(false, done.signature), done, at('11:00'), false)).toBe(false);
+		expect(believable(late(false, 'yesterday'), done, at('11:00'), true)).toBe(true);
+	});
+	it('can be told only when the feed was read during the run', () => {
+		expect(watched(known, [at('07:31'), at('10:30')])).toBe(false);
+		expect(watched(known, [at('07:31'), at('07:40')])).toBe(true);
 	});
 	it('may be on time throughout: then the live feed decides, and without it they are believed', () => {
 		const run = plan(onTime);
@@ -197,9 +233,9 @@ describe('postponing with the live feed', () => {
 		['on time', live({ delay: -60 })],
 		['without a delay', live({ delay: null })],
 	])('asks CP when the train is %s', (_, t) => expect(postpone(run, t, at('10:33'))).toBeNull());
-	it('stops waiting four hours after the scheduled arrival', () => {
-		expect(postpone(run, live({ delay: 20_000 }), at('10:33'))).toBe(at('14:30'));
-		expect(postpone(run, live({ delay: 20_000 }), at('14:30'))).toBeNull();
+	it('stops waiting ten hours after the scheduled arrival', () => {
+		expect(postpone(run, live({ delay: 40_000 }), at('10:33'))).toBe(at('20:30'));
+		expect(postpone(run, live({ delay: 40_000 }), at('20:30'))).toBeNull();
 	});
 	it('never asks when the next run may have departed', () => {
 		expect(expired(run, at('06:30', '2026-12-17'))).toBe(false);

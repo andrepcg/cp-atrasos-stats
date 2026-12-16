@@ -78,6 +78,7 @@ O dia do ficheiro é o dia de serviço, das 04:00 às 04:00 do dia seguinte (hor
   entram nas médias de atraso.
 - **Sem tempo real** (`UNTRACKED`): o comboio estava no horário, mas nunca teve informação em
   tempo real. Não sabemos se circulou, por isso não conta como pontual, atrasado ou suprimido.
+- Um comboio que ainda circule 10 horas depois da hora prevista de chegada fica sem atraso final.
 - Origem: o horário e os atrasos por paragem vêm da API pública usada pelo site da CP, lida uma
   vez por comboio pouco depois da chegada. O estado da rede, as supressões e a ocupação vêm do
   [comboios.live](https://comboios.live).

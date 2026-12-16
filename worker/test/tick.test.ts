@@ -394,6 +394,60 @@ describe('the two sides are independent', () => {
 	});
 });
 
+describe('trouble at CP does not turn into wrong data', () => {
+	/** [train, stored status, true status] of every run of the day that is not as it really was */
+	const wrong = (date: string) =>
+		[...cp.day(date).values()]
+			.filter((r) => r.start >= 240)
+			.map((r) => [r.info.trainNumber, rows(`SELECT status FROM trips WHERE run_date = '${date}' AND train_number = ${r.info.trainNumber}`)[0]?.status, cp.truth(r).status])
+			.filter(([, is, was]) => is !== was);
+	const invented = (date: string) => wrong(date).filter(([, is]) => is === 'COMPLETED');
+	const NEXT = '2026-12-17';
+
+	it('when it is down all morning', async () => {
+		cp = new StubUpstream(400);
+		await until('03:50', NEXT);
+		cp.fail.cp = 503;
+		await until('09:00', NEXT);
+		cp.fail = {};
+		await until('12:00', '2026-12-18');
+		expect(invented(NEXT)).toEqual([]);
+		expect(wrong(NEXT).length).toBeLessThan(8);
+	}, 30_000);
+
+	it('when it is down for more than a day', async () => {
+		cp = new StubUpstream(400);
+		await until('20:00');
+		cp.fail.cp = 503;
+		await until('09:00', '2026-12-18');
+		cp.fail = {};
+		await until('12:00', '2026-12-19');
+		expect(invented('2026-12-18')).toEqual([]);
+		expect(wrong('2026-12-18').length).toBeLessThan(12);
+	}, 30_000);
+
+	it('when it says for hours that no train runs', async () => {
+		cp = new StubUpstream(400);
+		await until('09:00');
+		const off = (async (url: string, init: RequestInit) =>
+			url.includes('/timetable/') ? Response.json({ status: 500, error: 'SIV:TSU:10' }, { status: 500 }) : cp.fetch(url, init)) as typeof fetch;
+		while (now < ms('11:30')) await run(off);
+		await until('12:00', NEXT);
+		expect(wrong(DAY).length).toBeLessThan(4);
+	}, 30_000);
+
+	it('when a train runs after all', async () => {
+		const off = cp.add(1, '2026-12-14', '10:00');
+		cp.add(2, DAY, '09:00');
+		await until('09:00');
+		expect(rows('SELECT * FROM trips WHERE train_number = 1')).toEqual([]);
+		cp.add(1, DAY, '10:00', [0, 1, 2]);
+		expect(off.date).not.toBe(DAY);
+		await until('11:00');
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 120 });
+	});
+});
+
 describe('a whole simulated network', () => {
 	it('ends up as it really was, within the limits', async () => {
 		cp = new StubUpstream(250);

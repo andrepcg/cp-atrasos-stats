@@ -97,6 +97,8 @@ export interface TimetableStop {
 	arrDelay: number | null;
 	depDelay: number | null;
 	platform: string | null;
+	/** dropped from this run */
+	skipped: boolean;
 }
 
 /** A schedule plus the delays of whatever run CP considers current. */
@@ -155,14 +157,13 @@ export function parseTimetable(raw: unknown): Timetable | null {
 		if (!code) continue;
 		const [arr, dep, eta, etd] = [hm(s.arrival), hm(s.departure), hm(s.ETA), hm(s.ETD)] as const;
 		const late = minutes(s.delay);
-		// a stop that was dropped from this run has no delay
 		const skipped = isObject(s.supression);
 		const arrDelay = skipped || !status ? null : stopDelay(arr, eta, late);
 		const depDelay = skipped || !status ? null : stopDelay(dep, etd, late);
 		seen.push(eta, etd, late);
 		if (arrDelay || depDelay) trivial = false;
 		const platform = text(typeof s.platform === 'number' ? String(s.platform) : s.platform, 20) || null;
-		stops.push({ code, name, arr: clean(arr), dep: clean(dep), arrDelay, depDelay, platform });
+		stops.push({ code, name, arr: clean(arr), dep: clean(dep), arrDelay, depDelay, platform, skipped });
 	}
 	const first = stops[0];
 	const last = stops.at(-1);
