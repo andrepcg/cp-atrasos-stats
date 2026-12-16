@@ -55,7 +55,7 @@ O dia do ficheiro é o dia de serviço, das 04:00 às 04:00 do dia seguinte (hor
 
 | Coluna | Tipo | Significado |
 |---|---|---|
-| `ts` | data e hora UTC | minuto da recolha |
+| `ts` | data e hora UTC | minuto a que a linha se refere; os valores vêm de leituras feitas de 10 em 10 minutos, repetidas até à seguinte |
 | `running` | inteiro | comboios em circulação |
 | `cancelled` | inteiro | suprimidos até esse minuto |
 | `avg_delay_s`, `median_delay_s`, `p90_delay_s`, `max_delay_s` | segundos | atraso dos comboios em circulação |
