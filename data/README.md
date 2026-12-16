@@ -26,7 +26,7 @@ colunas `first_seen`, `last_seen` e `ts` em UTC (ISO 8601).
 | `destination_code`, `destination_name` | texto | estação de destino |
 | `scheduled_departure` | HH:MM | partida programada da origem |
 | `scheduled_arrival` | HH:MM | chegada programada ao destino |
-| `status` | texto | último estado comunicado (`COMPLETED`, `CANCELLED`, …) |
+| `status` | texto | último estado conhecido: `COMPLETED` (terminado), `CANCELLED` (suprimido), `UNTRACKED` (sem tempo real) ou um estado intermédio |
 | `cancelled` | 0/1 | 1 = suprimido |
 | `final_delay_s` | segundos | atraso à chegada ao destino (ver abaixo) |
 | `origin_delay_s` | segundos | atraso à partida da origem |
@@ -68,15 +68,23 @@ O dia do ficheiro é o dia de serviço, das 04:00 às 04:00 do dia seguinte (hor
 ## Como ler estes números
 
 - **Atraso final** (`final_delay_s`): o atraso à chegada ao destino, se a CP o comunicou;
-  caso contrário, o último atraso conhecido de um comboio dado como concluído. Fica vazio
-  para comboios suprimidos e para os que deixámos de ver antes do fim.
+  caso contrário, o último atraso conhecido. Só existe para comboios dados como concluídos.
+- A CP indica horas ao minuto, por isso os atrasos por paragem e o atraso final são minutos
+  inteiros, arredondados para baixo e escritos em segundos. `max_delay_s` e os atrasos de
+  `network` podem vir com precisão de segundos.
 - **Pontual**: chegou ao destino com menos de 5 minutos de atraso. A percentagem calcula-se
   sobre as circulações com atraso final conhecido, não sobre o total.
-- **Suprimido**: a CP comunicou o estado `CANCELLED`. Os suprimidos contam-se à parte e não
+- **Suprimido**: o comboio foi dado como cancelado. Os suprimidos contam-se à parte e não
   entram nas médias de atraso.
-- Os dados dependem da informação em tempo real da CP e da nossa recolha, que pode falhar.
+- **Sem tempo real** (`UNTRACKED`): o comboio estava no horário, mas nunca teve informação em
+  tempo real. Não sabemos se circulou, por isso não conta como pontual, atrasado ou suprimido.
+- Origem: o horário e os atrasos por paragem vêm da API pública usada pelo site da CP, lida uma
+  vez por comboio pouco depois da chegada. O estado da rede, as supressões e a ocupação vêm do
+  [comboios.live](https://comboios.live).
+- A recolha pode falhar, e a CP não permite consultar dias passados: o que se perde não volta.
   Um dia com poucos registos em `network` é um dia mal observado, não um dia sem atrasos.
-- O atraso por paragem pode ser uma previsão que nunca foi corrigida pela CP.
+- O atraso por paragem pode ser uma previsão que nunca foi corrigida pela CP, sobretudo em
+  comboios que não chegaram a `COMPLETED`.
 - Comboios que passam a meia-noite ficam no dia em que partiram.
 
 ## Exemplos
