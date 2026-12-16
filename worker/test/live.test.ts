@@ -54,6 +54,18 @@ describe('live feed', () => {
 	});
 });
 
+describe('a broken feed', () => {
+	it('is refused when it is far too long', async () => {
+		const many = Array.from({ length: 1001 }, () => ({}));
+		await expect(fetchVehicles(async () => Response.json({ vehicles: many }), days)).rejects.toThrow('suspiciously long');
+	});
+
+	it('cannot put spreadsheet formulas into the data', () => {
+		const v = { ...parseVehicles(real.vehicles, days)[0], agencyId: 'CP', runDate: days[1], units: ['=1+1', ' @x', '-2'] };
+		expect(parseVehicles([v], days)[0]!.units).toEqual(['1+1', 'x', '2']);
+	});
+});
+
 describe('summary', () => {
 	it('computes the network, the day and the worst trains', () => {
 		const counts = [

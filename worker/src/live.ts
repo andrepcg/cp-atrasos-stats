@@ -29,6 +29,7 @@ export async function fetchVehicles(fetcher: typeof fetch, runDates: readonly st
 	const raw = await getJson(fetcher, 'live feed', `${stub ?? LIVE_URL}/api/vehicles`);
 	const list = isObject(raw) ? raw.vehicles : raw;
 	if (!Array.isArray(list)) throw new UpstreamError('live feed', 'unexpected payload');
+	if (list.length > MAX_VEHICLES) throw new UpstreamError('live feed', 'suspiciously long');
 	const all = parseVehicles(list, runDates);
 	// an empty list is a quiet night, a list without one usable train is not
 	if (!all.length && list.some((v) => isObject(v) && v.agencyId === 'CP')) throw new UpstreamError('live feed', 'no usable entries');
@@ -36,6 +37,8 @@ export async function fetchVehicles(fetcher: typeof fetch, runDates: readonly st
 }
 
 const MAX_DELAY_S = 86_400;
+/** About 80 trains run at once. Far more is a broken feed, which must not fill the roster. */
+const MAX_VEHICLES = 1_000;
 
 export function parseVehicles(list: readonly unknown[], runDates: readonly string[]): Vehicle[] {
 	const out = new Map<string, Vehicle>();

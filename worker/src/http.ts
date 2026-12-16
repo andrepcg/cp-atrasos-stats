@@ -69,9 +69,9 @@ export function isObject(v: unknown): v is Record<string, unknown> {
 	return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-/** Trimmed, length-limited text; '' when it is not text. */
+/** Trimmed, length-limited text; '' when it is not text. Never starts like a spreadsheet formula: it ends up in public CSV files. */
 export function text(v: unknown, max = 100): string {
-	return typeof v === 'string' ? v.trim().slice(0, max) : '';
+	return typeof v === 'string' ? v.replace(/^[\s=+\-@]+/, '').trim().slice(0, max) : '';
 }
 
 export function trainNumberOf(v: unknown): number | null {

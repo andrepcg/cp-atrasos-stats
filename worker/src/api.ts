@@ -15,7 +15,7 @@ import { exportTrips, readNetwork, readState, readStations } from './store.ts';
 function json(body: string, status: number, headers: Record<string, string>): Response {
 	return new Response(body, {
 		status,
-		headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', ...headers },
+		headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Strict-Transport-Security': 'max-age=31536000', ...headers },
 	});
 }
 
