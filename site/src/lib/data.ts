@@ -120,7 +120,7 @@ export function useToday(): TodayResponse | null {
 			}
 		};
 		void tick();
-		const id = setInterval(tick, 60_000);
+		const id = setInterval(tick, 5 * 60_000);
 		document.addEventListener('visibilitychange', tick);
 		return () => {
 			ctl.abort();

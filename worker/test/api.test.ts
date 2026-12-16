@@ -37,7 +37,8 @@ async function seed(count = 3, end = Date.parse('2026-12-16T12:00:00Z')) {
 	const cp = new StubUpstream(0);
 	const { date, hour, minute } = lisbonTime(new Date(end - 5 * 60_000));
 	for (let n = 1; n <= count; n++) cp.add(n, date, formatHm(hour * 60 + minute), [n, n, n]);
-	for (let t = end - 10 * 60_000; t <= end; t += 60_000) {
+	// list, live feed and stations, schedules, then the next live feed after the departure
+	for (let t = end - 16 * 60_000; t <= end; t += 60_000) {
 		cp.now = t;
 		await tick(db.d1, t, { fetcher: cp.fetch });
 	}
@@ -127,8 +128,8 @@ describe('/export/trips', () => {
 					hasDisruptions: false,
 					occupancy: null,
 					units: [],
-					firstSeen: '2026-12-16T11:52:00.000Z',
-					lastSeen: '2026-12-16T11:54:00.000Z',
+					firstSeen: '2026-12-16T11:46:00.000Z',
+					lastSeen: '2026-12-16T11:55:00.000Z',
 					stops: [
 						{ code: '94-1', arr: null, dep: '11:55', arrDelay: null, depDelay: null, platform: '1' },
 						{ code: '94-2', arr: '12:05', dep: '12:05', arrDelay: null, depDelay: null, platform: '2' },

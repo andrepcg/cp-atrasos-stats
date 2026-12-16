@@ -5,7 +5,8 @@ import { DelayValue } from '../delay.tsx';
 import { RouteName } from '../links.tsx';
 import { formatClock, formatInt } from '../../lib/format.ts';
 
-const STALE_MS = 10 * 60_000;
+/** the feed is read every 10 min */
+const STALE_MS = 25 * 60_000;
 
 /** The departure board: what is happening now. Independent of the filters. Renders nothing without the API. */
 export function LiveStrip({ today, startOpen = false }: { today: TodayResponse | null; startOpen?: boolean }) {

@@ -27,6 +27,7 @@ export interface Memory {
 	// live feed
 	liveSuccess: string | null;
 	liveFails: number;
+	/** no live call before this tick */
 	liveRetry: number;
 }
 

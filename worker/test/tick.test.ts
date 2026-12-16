@@ -369,20 +369,28 @@ describe('the two sides are independent', () => {
 	it('every minute gets a network row while the snapshot is fresh', async () => {
 		cp.add(1, DAY, '10:00');
 		await until('05:00');
-		expect(rows('SELECT count(*) AS n FROM network_minute')).toEqual([{ n: 58 }]); // from 04:02 on
+		expect(rows('SELECT count(*) AS n FROM network_minute')).toEqual([{ n: 59 }]); // from 04:01 on
 		cp.fail.live = 500;
 		await until('05:30');
-		expect(rows('SELECT max(ts) AS ts FROM network_minute')).toEqual([{ ts: '2026-12-16T05:01:00.000Z' }]);
+		expect(rows('SELECT max(ts) AS ts FROM network_minute')).toEqual([{ ts: '2026-12-16T05:12:00.000Z' }]); // read at 04:51
 	});
 
 	it('one failed fetch leaves no gap', async () => {
 		cp.add(1, DAY, '10:00');
 		await until('05:00');
+		const calls = cp.calls.live;
 		cp.fail.live = 500;
-		await run();
+		await until('05:02');
+		expect(cp.calls.live).toBe(calls + 1);
 		cp.fail = {};
-		await until('05:10');
-		expect(rows(`SELECT count(*) AS n FROM network_minute WHERE ts >= '2026-12-16T05:00'`)).toEqual([{ n: 10 }]);
+		await until('05:30');
+		expect(rows(`SELECT count(*) AS n FROM network_minute WHERE ts >= '2026-12-16T05:00'`)).toEqual([{ n: 30 }]);
+	});
+
+	it('reads the live feed every 10 min', async () => {
+		cp.add(1, DAY, '10:00');
+		await until('08:01');
+		expect(cp.calls.live).toBe(24);
 	});
 });
 

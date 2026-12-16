@@ -5,7 +5,7 @@
 import { parseHm, type TodayResponse } from '@cp/shared';
 import { cpClient, fetchKeys, sameKeys, type CpClient, type Keys, type TimetableAnswer } from './cp.ts';
 import { UpstreamError } from './http.ts';
-import { fetchVehicles, FRESH_MIN, summarise, type DayCount, type Snapshot } from './live.ts';
+import { fetchVehicles, FRESH_MIN, LIVE_EVERY_MIN, summarise, type DayCount, type Snapshot } from './live.ts';
 import { readMemory, safeParse, type Memory } from './memory.ts';
 import { applyRead, backoff, callBudget, clockAt, expired, planRun, plausibleDates, postpone, unfinished, type Clock, type NewRun, type Run } from './rules.ts';
 import {
@@ -30,7 +30,6 @@ import {
 
 /** fe-config.json at most once in this many minutes, whatever happens. */
 const KEYS_EVERY_MIN = 5;
-const LIVE_EVERY_MIN = 2;
 /** Simultaneous CP calls. */
 const PARALLEL = 4;
 /** No new CP call after this: a tick must be over before the next one starts. */
@@ -129,7 +128,7 @@ class Tick {
 		if (result.kind !== 'list') await this.live(safeParse<TodayResponse>(state.today));
 		const statements = result.kind === 'waiting' ? [] : await this.cp();
 		const fresh = this.freshSnapshot();
-		// One row per minute although the feed is read every other minute: "how it was, as known then".
+		// One row per minute although the feed is read less often: "how it was, as known then".
 		if (fresh) statements.push(writeNetwork(this.db, { ts: clock.iso, ...fresh.stats }));
 		await this.commit([...statements, writeState(this.db, { memory: JSON.stringify(memory) }, clock.iso)]);
 		result.quota = memory.quota;
@@ -163,7 +162,7 @@ class Tick {
 
 	private async live(today: TodayResponse | null): Promise<void> {
 		const { db, clock, memory } = this;
-		if (clock.tick % LIVE_EVERY_MIN || clock.tick < memory.liveRetry) return;
+		if (clock.tick < memory.liveRetry) return;
 		try {
 			const vehicles = await fetchVehicles(this.fetcher, plausibleDates(clock.day), this.stub);
 			const results = await this.commit([
@@ -176,10 +175,11 @@ class Tick {
 			this.snapshot = summary.snapshot;
 			memory.liveSuccess = clock.iso;
 			memory.liveFails = 0;
+			memory.liveRetry = clock.tick + LIVE_EVERY_MIN;
 			this.result.live = vehicles.length;
 		} catch (e) {
 			const { retryAfter, refused } = this.failed(e);
-			memory.liveRetry = clock.tick + Math.max(retryAfter, backoff(refused ? 10 : LIVE_EVERY_MIN, memory.liveFails++, 60));
+			memory.liveRetry = clock.tick + Math.max(retryAfter, backoff(refused ? 10 : 2, memory.liveFails++, 60));
 		}
 	}
 

@@ -4,6 +4,8 @@ import { entity, getJson, integerOf, isObject, statusOf, text, trainNumberOf, Up
 import type { Clock } from './rules.ts';
 
 const LIVE_URL = 'https://comboios.live';
+/** Enough for the live view; cancelled trains stay in the feed for hours. */
+export const LIVE_EVERY_MIN = 10;
 
 /** What later ticks need of a train. */
 export interface LiveTrain {
@@ -72,8 +74,8 @@ export interface Snapshot {
 	trains: Record<string, LiveTrain>;
 }
 
-/** Older than this, a snapshot no longer describes the present. Survives one failed fetch. */
-export const FRESH_MIN = 3;
+/** Older than this, a snapshot no longer describes the present. Survives one missed fetch. */
+export const FRESH_MIN = 2 * LIVE_EVERY_MIN + 1;
 
 /** Trips of one service day by service. */
 export interface DayCount {
