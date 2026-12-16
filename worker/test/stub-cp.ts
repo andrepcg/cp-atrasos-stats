@@ -1,37 +1,36 @@
 /**
- * Local stand-in for the CP gateway with a simulated timetable of about 1500 trains a day.
+ * Local stand-in for every upstream: www.cp.pt/fe-config.json, the CP travel API and comboios.live,
+ * with a simulated network whose true delays are known.
  *   node test/stub-cp.ts [port=8790]
- * Then run the Worker with CP_BASE_URL=http://127.0.0.1:8790 and any non-empty keys, and trigger a tick with
- *   curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?time=<epoch ms>"
- * (/__scheduled does not reach the Worker: the single-page fallback of the assets answers it).
+ * Then run the Worker with STUB_URL=http://127.0.0.1:8790.
  *
- *   POST /__stub {"now": <epoch ms> | null, "fail": <HTTP status> | "garbage" | null}
- * moves the simulated clock (null = real time) and injects faults.
- *
- * What it simulates is our reading of the API, not a recording of it.
+ *   POST /__stub {"now": <epoch ms> | null, "fail": {"cp"|"config"|"live": <HTTP status> | "garbage" | null}, "rotate": true}
+ * moves the simulated clock (null = real time), injects faults and replaces the published keys.
  */
 import { createServer } from 'node:http';
-import type { CpStaticTrain, CpStop, CpTrainDetails } from '@cp/shared';
-import { addDays, formatHm, lisbonTime, weekday } from '@cp/shared';
+import { addDays, formatHm, lisbonTime, parseHm, weekday, type CpStaticTrain, type CpTimetable, type LiveVehicle } from '@cp/shared';
 
-interface Run {
+type Part = 'cp' | 'config' | 'live';
+type Fault = number | 'garbage' | null;
+
+export interface SimRun {
 	info: CpStaticTrain;
 	date: string;
+	/** minutes since midnight of the run date; delays in whole minutes */
 	stops: { code: string; arr: number | null; dep: number | null; delay: number }[];
-	cancelled: boolean;
+	/** tracked: CP has delays. cancelled: only the live feed says so. untracked: nobody knows anything. */
+	kind: 'tracked' | 'cancelled' | 'untracked';
 	start: number;
 	end: number;
 }
 
-const SERVICES: [code: string, name: string, stops: number, gap: number, share: number][] = [
-	['AP', 'Alfa Pendular', 9, 20, 0.02],
-	['IC', 'Intercidades', 14, 16, 0.04],
-	['R', 'Regional', 18, 3, 0.2],
-	['IR', 'InterRegional', 14, 6, 0.06],
-	['U', 'Urbano de Lisboa', 14, 1, 0.43],
-	['UP', 'Urbano do Porto', 16, 1, 0.25],
+const SERVICES: [code: string, name: string, coarse: string, stops: number, gap: number, share: number][] = [
+	['1', 'Alfa Pendular', 'AP', 9, 20, 0.02],
+	['2', 'Intercidades', 'IC', 14, 16, 0.06],
+	['4', 'Regional', 'R', 18, 3, 0.2],
+	['45', 'Urbano de Lisboa', 'U', 14, 1, 0.47],
+	['55', 'Urbano do Porto', 'U', 5, 3, 0.25],
 ];
-const TRAINS = 1500;
 
 /** Deterministic pseudo-random number in [0, 1) for a key. */
 function rnd(...key: (string | number)[]): number {
@@ -42,139 +41,218 @@ function rnd(...key: (string | number)[]): number {
 	return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
 }
 
-const timetables = new Map<string, Map<number, Run>>();
+const entity = (code: string) => ({ code, designation: `Estação ${code.slice(3)}` });
 
-function timetable(date: string): Map<number, Run> {
-	let day = timetables.get(date);
-	if (day) return day;
-	day = new Map();
-	for (let i = 0; i < TRAINS; i++) {
-		if (weekday(date) >= 5 && i % 4 === 3) continue;
-		let pick = rnd('service', i);
-		const service = SERVICES.find((s) => (pick -= s[4]) < 0) ?? SERVICES[4]!;
-		const [code, name, count, gap] = service;
-		const trainNumber = 100 + i * 13;
-		// two departure peaks on top of an even spread from 05:00 to 00:40
-		const r = rnd('peak', i);
-		const even = 300 + rnd('start', i) * 1180;
-		const start = Math.round(r < 0.2 ? 450 + rnd('am', i) * 120 : r < 0.42 ? 1020 + rnd('pm', i) * 150 : even);
-		const stops: Run['stops'] = [];
-		let t = start;
-		let delay = rnd(date, i, 'd0') * 120 - 20;
-		for (let k = 0; k < count; k++) {
-			if (k) t += gap + Math.floor(rnd(i, k) * 3);
-			const arr = k ? t : null;
-			if (k && k < count - 1) t += 1;
-			if (rnd(date, i, k, 'bad') < 0.01) delay += 600 + rnd(date, i, k) * 2400;
-			delay = Math.max(-60, delay + (rnd(date, i, k, 'step') - 0.42) * 90);
-			stops.push({ code: `94-${1000 + ((i * 7) % 40) * 10 + k}`, arr, dep: k < count - 1 ? t : null, delay: Math.round(delay) });
+/** Minutes between midnight of `date` and `now`, both in Lisbon. */
+function elapsed(date: string, now: Date): number {
+	const t = lisbonTime(now);
+	return (Date.parse(t.date) - Date.parse(date)) / 60_000 + t.hour * 60 + t.minute;
+}
+
+export class StubUpstream {
+	/** epoch ms, null = real time */
+	now: number | null = null;
+	fail: Partial<Record<Part, Fault>> = {};
+	/** x-ratelimit-remaining */
+	quota = 1500;
+	calls = { config: 0, trains: 0, stations: 0, timetable: 0, live: 0, refused: 0 };
+	/** asked train numbers, newest last */
+	asked: number[] = [];
+	private keyVersion = 1;
+	private readonly size: number;
+	private readonly timetables = new Map<string, Map<number, SimRun>>();
+
+	constructor(trains = 1618) {
+		this.size = trains;
+	}
+
+	rotateKeys(): void {
+		this.keyVersion++;
+	}
+
+	private keys() {
+		const v = `stub-v${this.keyVersion}-`;
+		return { travelApiKey: `${v}api-key`, xcck: `${v}connect-id`, xccs: `${v}connect-secret` };
+	}
+
+	/** Adds a hand-made run: a stop every ten minutes, one per delay. */
+	add(trainNumber: number, date: string, start: string, delays: number[] = [0, 0, 0], kind: SimRun['kind'] = 'tracked'): SimRun {
+		const at = parseHm(start)!;
+		const last = delays.length - 1;
+		const stops = delays.map((delay, i) => ({ code: `94-${i + 1}`, arr: i ? at + i * 10 : null, dep: i < last ? at + i * 10 : null, delay }));
+		const info = { trainNumber, trainService: { code: '4', designation: 'Regional' }, trainOrigin: entity(stops[0]!.code), trainDestination: entity(stops[last]!.code) };
+		const run: SimRun = { info, date, stops, kind, start: at, end: at + last * 10 };
+		this.day(date).set(trainNumber, run);
+		return run;
+	}
+
+	/** What really happens on that date. */
+	day(date: string): Map<number, SimRun> {
+		let day = this.timetables.get(date);
+		if (day) return day;
+		this.timetables.set(date, (day = new Map()));
+		for (let i = 0; i < this.size; i++) {
+			if (i % 10 === 9 || (weekday(date) >= 5 && i % 4 === 3)) continue;
+			let pick = rnd('service', i);
+			const [code, name, , count, gap] = SERVICES.find((s) => (pick -= s[5]) < 0) ?? SERVICES[3]!;
+			// two departure peaks on top of an even spread from 05:00 to midnight; a few leave after midnight
+			const r = rnd('peak', i);
+			const even = 300 + rnd('start', i) * 1135;
+			const start = Math.round(r < 0.2 ? 450 + rnd('am', i) * 120 : r < 0.42 ? 1020 + rnd('pm', i) * 150 : r > 0.99 ? 5 + rnd('night', i) * 60 : even);
+			const stops: SimRun['stops'] = [];
+			let t = start;
+			let delay = rnd(date, i, 'd0') * 2;
+			for (let k = 0; k < count; k++) {
+				if (k) t += gap + Math.floor(rnd(i, k) * 3);
+				const arr = k ? t : null;
+				if (k && k < count - 1) t += 1;
+				if (rnd(date, i, k, 'bad') < 0.01) delay += 10 + rnd(date, i, k) * 40;
+				delay = Math.max(-1, delay + (rnd(date, i, k, 'step') - 0.42) * 1.5);
+				stops.push({ code: `94-${1000 + ((i * 7) % 40) * 10 + k}`, arr, dep: k < count - 1 ? t : null, delay: Math.round(delay) });
+			}
+			const trainNumber = 100 + i * 13;
+			const fate = rnd(date, i, 'fate');
+			day.set(trainNumber, {
+				info: { trainNumber, trainService: { code, designation: name }, trainOrigin: entity(stops[0]!.code), trainDestination: entity(stops.at(-1)!.code) },
+				date,
+				stops,
+				kind: fate < 0.015 ? 'cancelled' : fate < 0.045 ? 'untracked' : 'tracked',
+				start,
+				end: t,
+			});
 		}
-		const entity = (c: string) => ({ code: c, designation: `Estação ${c.slice(3)}` });
-		day.set(trainNumber, {
-			info: {
-				trainNumber,
-				trainService: { code, designation: name },
-				trainOrigin: entity(stops[0]!.code),
-				trainDestination: entity(stops.at(-1)!.code),
-			},
-			date,
-			stops,
-			cancelled: rnd(date, i, 'cancel') < 0.015,
-			start,
-			end: t,
-		});
+		return day;
 	}
-	timetables.set(date, day);
-	return day;
-}
 
-/** Minutes since midnight of the run date. */
-function elapsed(run: Run, now: Date): number {
-	const t = lisbonTime(now);
-	return t.hour * 60 + t.minute + (t.date === run.date ? 0 : t.date > run.date ? 1440 : -1440);
-}
-
-function finished(run: Run, now: Date): boolean {
-	return run.cancelled || elapsed(run, now) >= run.end + run.stops.at(-1)!.delay / 60;
-}
-
-/** The run CP would answer with: yesterday's until 02:00, or until half an hour after its arrival. */
-function currentRun(trainNumber: number, now: Date): Run | undefined {
-	const t = lisbonTime(now);
-	const before = timetable(addDays(t.date, -1)).get(trainNumber);
-	const today = timetable(t.date).get(trainNumber);
-	if (before && (!today || t.hour < 2 || !finished(before, new Date(now.getTime() - 30 * 60_000)))) return before;
-	return today;
-}
-
-export function stubTrains(now: Date): CpStaticTrain[] {
-	return [...timetable(lisbonTime(now).date).values()].map((r) => r.info);
-}
-
-export function stubDetails(numbers: readonly number[], now: Date): Record<string, unknown> {
-	const out: Record<string, unknown> = {};
-	for (const n of numbers) {
-		const run = currentRun(n, now);
-		if (!run || n % 97 === 0) continue; // a few trains are never answered for
-		out[n] = n % 89 === 0 ? { status: { runDate: 'soon', status: 42 }, stops: 'x' } : details(run, now);
+	private at(): Date {
+		return new Date(this.now ?? Date.now());
 	}
-	return out;
-}
 
-function details(run: Run, now: Date): CpTrainDetails {
-	const t = elapsed(run, now);
-	const { trainNumber } = run.info;
-	const i = (trainNumber - 100) / 13;
-	const passedArr = (s: Run['stops'][number]) => s.arr !== null && t >= s.arr + s.delay / 60;
-	const passedDep = (s: Run['stops'][number]) => s.dep !== null && t >= s.dep + s.delay / 60;
-	const done = finished(run, now);
-	const last = run.stops.findLastIndex((s) => passedArr(s) || passedDep(s));
-	const started = t >= run.start - 8;
-	const at = run.stops[Math.max(0, last)]!;
-	// the live estimate wobbles about twice in three minutes
-	const delay = started ? at.delay + (done ? 0 : Math.round(rnd(run.date, i, t - (t % 2)) * 60)) : 0;
-	const status = run.cancelled
-		? t >= run.start - 60 ? 'CANCELLED' : 'NOT_STARTED'
-		: done ? 'COMPLETED' : !started ? 'NOT_STARTED' : last < 0 ? 'AT_ORIGIN' : passedDep(at) ? 'IN_TRANSIT' : 'AT_STATION';
-	const stops: Record<string, CpStop> = {};
-	const platforms: Record<string, string> = {};
-	// every tenth train loses its stop delays once it has arrived
-	const wiped = status === 'CANCELLED' || (done && i % 10 === 0);
-	const value = (s: Run['stops'][number], passed: boolean) => (wiped || !started ? null : passed ? s.delay : delay);
-	for (const s of run.stops) {
-		stops[s.code] = {
-			arrival: s.arr === null ? null : formatHm(s.arr),
-			departure: s.dep === null ? null : formatHm(s.dep),
-			arrDelay: s.arr === null ? null : value(s, passedArr(s)),
-			depDelay: s.dep === null ? null : value(s, passedDep(s)),
-		};
-		if (rnd(i, s.code, 'p') < 0.8) platforms[s.code] = String(1 + Math.floor(rnd(i, s.code) * 6));
+	/** The run CP's overlay describes: the latest tracked one that has departed. */
+	private current(trainNumber: number): SimRun | undefined {
+		const now = this.at();
+		const today = lisbonTime(now).date;
+		for (const date of [today, addDays(today, -1), addDays(today, -2)]) {
+			const run = this.day(date).get(trainNumber);
+			if (run?.kind === 'tracked' && elapsed(date, now) >= run.start) return run;
+		}
+		return undefined;
 	}
-	return {
-		status: {
+
+	private progress(run: SimRun) {
+		const t = elapsed(run.date, this.at());
+		const passed = run.stops.findLastIndex((s, i) => t >= (s.arr ?? s.dep!) + (i ? s.delay : Math.max(0, s.delay)));
+		const done = passed === run.stops.length - 1;
+		return { passed, done, delay: run.stops[Math.max(0, passed)]!.delay, status: done ? 'COMPLETED' : passed < 0 ? 'AT_ORIGIN' : 'IN_TRANSIT' };
+	}
+
+	private timetable(trainNumber: number, date: string): [number, unknown] {
+		const run = this.day(date).get(trainNumber);
+		if (!run) return [500, { status: 500, error: 'SIV:TSU:10', description: `Train [${trainNumber}] not valid for date [${date}]` }];
+		const current = this.current(trainNumber);
+		const p = current && this.progress(current);
+		const hm = (m: number | null) => (m === null ? {} : formatHm(m));
+		const body: CpTimetable & { duration: string } = {
 			trainNumber,
-			runDate: run.date,
-			delay: started ? delay : null,
-			speed: status === 'IN_TRANSIT' ? 80 : 0,
-			occupancy: null,
-			lastStation: last < 0 ? null : at.code,
-			lastDependency: null,
-			latitude: '38.7139',
-			longitude: '-9.1223',
-			source: 'STUB',
-			status,
-			hasDisruptions: at.delay > 1200,
-			units: started ? [`35${trainNumber}`] : null,
-		},
-		stops,
-		platforms,
-	};
+			serviceCode: { code: SERVICES.find((s) => s[0] === run.info.trainService.code)![2], designation: 'Grosseiro' },
+			duration: '01h00',
+			...(p && { lastStationCode: run.stops[Math.max(0, p.passed)]!.code, delay: p.delay, status: p.status }),
+			hasDisruptions: false,
+			trainStops: run.stops.map((s, i) => {
+				// stops ahead carry the present delay as a forecast
+				const late = current && p ? (i <= p.passed ? current.stops[i]!.delay : p.delay) : null;
+				return {
+					station: entity(s.code),
+					...(s.arr !== null && { arrival: hm(s.arr) as string, ...(late !== null && { ETA: formatHm(s.arr + late) }) }),
+					...(s.dep !== null && { departure: hm(s.dep) as string, ...(late !== null && { ETD: formatHm(s.dep + late) }) }),
+					platform: String(1 + (i % 5)),
+					...(late !== null && { delay: late }),
+				};
+			}),
+		};
+		return [200, body];
+	}
+
+	private vehicles(): (LiveVehicle & { timestamp: number })[] {
+		const now = this.at();
+		const today = lisbonTime(now).date;
+		const out: (LiveVehicle & { timestamp: number })[] = [];
+		for (const date of [addDays(today, -1), today]) {
+			const t = elapsed(date, now);
+			for (const run of this.day(date).values()) {
+				const cancelled = run.kind === 'cancelled' && t >= run.start - 30 && t < run.end + 120;
+				if (!cancelled && (run.kind !== 'tracked' || t < run.start - 5)) continue;
+				const p = this.progress(run);
+				if (p.done && !cancelled) continue;
+				out.push({
+					agencyId: 'CP',
+					trainNumber: run.info.trainNumber,
+					runDate: date,
+					delay: cancelled ? 0 : p.delay * 60 + (p.passed > 0 ? 17 : 0),
+					lastStation: run.stops[Math.max(0, p.passed)]!.code,
+					status: cancelled ? 'CANCELLED' : p.status,
+					hasDisruptions: false,
+					service: run.info.trainService,
+					origin: run.info.trainOrigin,
+					destination: run.info.trainDestination,
+					timestamp: now.getTime(),
+				});
+			}
+		}
+		out.push({ ...out[0]!, agencyId: 'OTHER', trainNumber: 1 });
+		return out;
+	}
+
+	answer(path: string, headers: Record<string, string | undefined>): { status: number; body: string } {
+		const json = (status: number, body: unknown) => ({ status, body: JSON.stringify(body) });
+		const part: Part = path === '/fe-config.json' ? 'config' : path === '/api/vehicles' ? 'live' : 'cp';
+		const fault = this.fail[part];
+		const count = (k: keyof StubUpstream['calls']) => void this.calls[k]++;
+		const prefix = '/cp/services/travel-api';
+		const route = path.slice(prefix.length);
+		const tt = /^\/trains\/(\d+)\/timetable\/(\d{4}-\d{2}-\d{2})$/.exec(route);
+		count(part === 'cp' ? (tt ? 'timetable' : route === '/trains' ? 'trains' : 'stations') : part);
+		if (fault === 'garbage') return { status: 200, body: '<html>maintenance' };
+		if (fault) return json(fault, { message: 'injected' });
+		if (headers['user-agent'] !== 'train-delay-stats/1.0') return json(400, { message: 'unexpected user agent' });
+		const keys = this.keys();
+		if (part === 'config') return json(200, { travelApiUrl: `https://api-gateway.cp.pt${prefix}`, ...keys, realtimeApiKey: 'must-not-be-used', captchaKey: 'x' });
+		if (part === 'live') return json(200, { vehicles: this.vehicles() });
+		if (headers['x-api-key'] !== keys.travelApiKey || headers['x-cp-connect-id'] !== keys.xcck || headers['x-cp-connect-secret'] !== keys.xccs) {
+			count('refused');
+			return json(401, { message: 'unauthorized' });
+		}
+		if (tt) {
+			this.asked.push(Number(tt[1]));
+			return json(...this.timetable(Number(tt[1]), tt[2]!));
+		}
+		if (route === '/trains') {
+			this.day('2026-12-14'); // a Monday: every simulated train
+			return json(200, [...this.timetables.values()].flatMap((d) => Array.from(d.values(), (r) => r.info)));
+		}
+		if (route === '/stations') return json(200, stations());
+		return json(404, { message: 'not found' });
+	}
+
+	/** For tests without a server. */
+	readonly fetch = (async (url: string, init: RequestInit) => {
+		const headers = Object.fromEntries(Object.entries(init.headers as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
+		const u = new URL(url);
+		const { status, body } = this.answer(u.pathname, headers);
+		return new Response(body, { status, headers: { 'x-ratelimit-limit': 'name=default,2000;', 'x-ratelimit-remaining': `name=default,${this.quota};` } });
+	}) as unknown as typeof fetch;
+
+	/** What the collector should have found out about a run, all in seconds. */
+	truth(run: SimRun): { status: string; arrival: number | null } {
+		if (run.kind === 'cancelled') return { status: 'CANCELLED', arrival: null };
+		if (run.kind === 'untracked') return { status: 'UNTRACKED', arrival: null };
+		return { status: 'COMPLETED', arrival: run.stops.at(-1)!.delay * 60 + 0 };
+	}
 }
 
-export function stubStations(): unknown[] {
+function stations(): unknown[] {
 	return Array.from({ length: 464 }, (_, i) => ({
-		code: `94-${1000 + i}`,
-		designation: `Estação ${1000 + i}`,
+		...entity(`94-${1000 + i}`),
 		latitude: String(37 + i / 100),
 		longitude: String(-9 + i / 300),
 		region: null,
@@ -184,34 +262,27 @@ export function stubStations(): unknown[] {
 
 if (import.meta.main) {
 	const port = Number(process.argv[2] ?? 8790);
-	let now: number | null = null;
-	let fail: number | 'garbage' | null = null;
+	const stub = new StubUpstream();
 	createServer(async (req, res) => {
-		const send = (status: number, body: unknown) => {
-			res.writeHead(status, { 'Content-Type': 'application/json' });
-			res.end(typeof body === 'string' ? body : JSON.stringify(body));
+		const send = (status: number, body: string) => {
+			res.writeHead(status, { 'Content-Type': 'application/json', 'x-ratelimit-limit': 'name=default,2000;', 'x-ratelimit-remaining': `name=default,${stub.quota};` });
+			res.end(body);
 		};
 		try {
 			let body = '';
 			for await (const chunk of req) body += chunk;
 			if (req.url === '/__stub' && req.method === 'POST') {
 				const set = JSON.parse(body);
-				if ('now' in set) now = set.now;
-				if ('fail' in set) fail = set.fail;
-				return send(200, { now, fail });
+				if ('now' in set) stub.now = set.now;
+				Object.assign(stub.fail, set.fail);
+				if (set.rotate) stub.rotateKeys();
+				return send(200, JSON.stringify({ now: stub.now, fail: stub.fail, calls: stub.calls }));
 			}
-			for (const h of ['x-api-key', 'x-cp-connect-id', 'x-cp-connect-secret', 'user-agent']) {
-				if (!req.headers[h]) return send(401, { message: 'unauthorized' });
-			}
-			if (fail === 'garbage') return send(200, '<html>maintenance');
-			if (fail) return send(fail, { message: 'injected' });
-			const at = new Date(now ?? Date.now());
-			if (req.method === 'GET' && req.url === '/cp/services/travel-api/trains') return send(200, stubTrains(at));
-			if (req.method === 'GET' && req.url === '/cp/services/travel-api/stations') return send(200, stubStations());
-			if (req.method === 'POST' && req.url === '/cp/services/realtime-api/trains/details') return send(200, stubDetails(JSON.parse(body), at));
-			send(404, { message: 'not found' });
+			if (req.method !== 'GET') return send(405, '{}');
+			const { status, body: answer } = stub.answer(req.url ?? '/', req.headers as Record<string, string>);
+			send(status, answer);
 		} catch {
-			send(400, { message: 'bad request' });
+			send(400, '{"message":"bad request"}');
 		}
-	}).listen(port, '127.0.0.1', () => console.log(`CP stub on http://127.0.0.1:${port}, pid ${process.pid}`));
+	}).listen(port, '127.0.0.1', () => console.log(`stub on http://127.0.0.1:${port}, pid ${process.pid}`));
 }

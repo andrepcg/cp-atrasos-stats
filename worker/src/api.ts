@@ -2,18 +2,15 @@
 import {
 	addDays,
 	isDate,
-	serviceDay,
-	SERVICE_DAY_START_HOUR,
 	type ErrorResponse,
 	type ExportNetworkResponse,
 	type ExportStationsResponse,
 	type HealthResponse,
 } from '@cp/shared';
 import type { Env } from './env.ts';
+import { healthOf } from './memory.ts';
+import { serviceDayStart } from './rules.ts';
 import { exportTrips, readNetwork, readState, readStations } from './store.ts';
-import { safeHealth } from './tick.ts';
-
-const HEALTHY_MS = 10 * 60_000;
 
 function json(body: string, status: number, headers: Record<string, string>): Response {
 	return new Response(body, {
@@ -60,9 +57,8 @@ async function today(url: URL, env: Env, ctx: Pick<ExecutionContext, 'waitUntil'
 }
 
 async function health(env: Env, now: number): Promise<Response> {
-	const h = safeHealth((await readState(env.DB, ['health'])).health);
-	const ok = h.lastSuccess !== null && now - Date.parse(h.lastSuccess) < HEALTHY_MS;
-	return json(JSON.stringify({ ok, ...h } satisfies HealthResponse), ok ? 200 : 503, NO_STORE);
+	const body = healthOf((await readState(env.DB, ['memory'])).memory, now);
+	return json(JSON.stringify(body satisfies HealthResponse), body.ok ? 200 : 503, NO_STORE);
 }
 
 /** Compares digests, so neither content nor length of the token shows in the timing. */
@@ -105,11 +101,4 @@ async function exportRoute(url: URL, env: Env): Promise<Response> {
 	const { trips, next } = await exportTrips(env.DB, date, after, limit);
 	// same shape as ExportTripsResponse
 	return json(`{"date":"${date}","trips":[${trips.join()}],"next":${next}}`, 200, NO_STORE);
-}
-
-/** UTC ISO instant at which serviceDay() turns to `date`: Lisbon is at UTC+0 or UTC+1. */
-export function serviceDayStart(date: string): string {
-	const winter = Date.parse(`${date}T00:00:00Z`) + SERVICE_DAY_START_HOUR * 3_600_000;
-	const summer = winter - 3_600_000;
-	return new Date(serviceDay(new Date(summer)) === date ? summer : winter).toISOString();
 }

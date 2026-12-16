@@ -1,13 +1,8 @@
 export interface Env {
 	DB: D1Database;
 	ASSETS: Fetcher;
-	CP_BASE_URL?: string;
-	TRAVEL_API_KEY?: string;
-	TRAVEL_CONNECT_ID?: string;
-	TRAVEL_CONNECT_SECRET?: string;
-	REALTIME_API_KEY?: string;
-	REALTIME_CONNECT_ID?: string;
-	REALTIME_CONNECT_SECRET?: string;
-	USER_AGENT?: string;
+	/** The only secret: bearer token of /export/*. */
 	EXPORT_TOKEN?: string;
+	/** Local development only: origin of test/stub-cp.ts, which then answers for every upstream. */
+	STUB_URL?: string;
 }

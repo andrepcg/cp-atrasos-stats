@@ -1,11 +1,10 @@
-import { serviceDay, type ExportTripsResponse } from '@cp/shared';
+import { formatHm, lisbonTime, type ExportTripsResponse } from '@cp/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { serviceDayStart } from '../src/api.ts';
 import type { Env } from '../src/env.ts';
 import worker from '../src/index.ts';
 import { tick } from '../src/tick.ts';
 import { testD1, type TestD1 } from './d1.ts';
-import { answer, FakeCp, info } from './fake.ts';
+import { StubUpstream } from './stub-cp.ts';
 
 const TOKEN = 'correct horse battery staple';
 let db: TestD1;
@@ -33,13 +32,15 @@ async function call(path: string, init: RequestInit = {}) {
 }
 const auth = (token = TOKEN) => ({ headers: { Authorization: `Bearer ${token}` } });
 
-/** `count` trains at noon of 2026-12-16 */
-async function seed(count = 3, at = '2026-12-16T12:00:00Z') {
-	const cp = new FakeCp();
-	cp.list = Array.from({ length: count }, (_, i) => info(i + 1));
-	for (const t of cp.list) cp.answers[t.trainNumber] = answer({ delay: t.trainNumber * 60, arr: [null, 60] });
-	await tick(db.d1, () => cp, Date.parse(at));
-	await tick(db.d1, () => cp, Date.parse(at) + 60_000);
+/** Ten minutes of collecting that end at `end`, with `count` trains that departed five minutes before. */
+async function seed(count = 3, end = Date.parse('2026-12-16T12:00:00Z')) {
+	const cp = new StubUpstream(0);
+	const { date, hour, minute } = lisbonTime(new Date(end - 5 * 60_000));
+	for (let n = 1; n <= count; n++) cp.add(n, date, formatHm(hour * 60 + minute), [n, n, n]);
+	for (let t = end - 10 * 60_000; t <= end; t += 60_000) {
+		cp.now = t;
+		await tick(db.d1, t, { fetcher: cp.fetch });
+	}
 }
 
 describe('export authorisation', () => {
@@ -114,24 +115,24 @@ describe('/export/trips', () => {
 				{
 					runDate: '2026-12-16',
 					trainNumber: 1,
-					serviceCode: 'IC',
-					serviceName: 'Intercidades',
-					originCode: 'A',
-					originName: 'Alfa',
-					destinationCode: 'C',
-					destinationName: 'Charlie',
-					status: 'IN_TRANSIT',
+					serviceCode: '4',
+					serviceName: 'Regional',
+					originCode: '94-1',
+					originName: 'Estação 1',
+					destinationCode: '94-3',
+					destinationName: 'Estação 3',
+					status: 'AT_ORIGIN',
 					delay: 60,
 					maxDelay: 60,
 					hasDisruptions: false,
 					occupancy: null,
-					units: ['u1'],
-					firstSeen: '2026-12-16T12:01:00.000Z',
-					lastSeen: '2026-12-16T12:01:00.000Z',
+					units: [],
+					firstSeen: '2026-12-16T11:52:00.000Z',
+					lastSeen: '2026-12-16T11:54:00.000Z',
 					stops: [
-						{ code: 'A', arr: null, dep: '11:30', arrDelay: null, depDelay: null, platform: '1' },
-						{ code: 'B', arr: '12:10', dep: '12:11', arrDelay: null, depDelay: null, platform: '2' },
-						{ code: 'C', arr: '13:00', dep: null, arrDelay: 60, depDelay: null, platform: null },
+						{ code: '94-1', arr: null, dep: '11:55', arrDelay: null, depDelay: null, platform: '1' },
+						{ code: '94-2', arr: '12:05', dep: '12:05', arrDelay: null, depDelay: null, platform: '2' },
+						{ code: '94-3', arr: '12:15', dep: null, arrDelay: null, depDelay: null, platform: '3' },
 					],
 				},
 			],
@@ -144,16 +145,6 @@ describe('/export/trips', () => {
 });
 
 describe('/export/network and /export/stations', () => {
-	it('cuts at the service day, 04:00 Lisbon, in winter and summer', () => {
-		expect(serviceDayStart('2026-12-16')).toBe('2026-12-16T04:00:00.000Z');
-		expect(serviceDayStart('2026-07-16')).toBe('2026-07-16T03:00:00.000Z');
-		for (const d of ['2026-03-29', '2026-10-25']) {
-			const start = Date.parse(serviceDayStart(d));
-			expect(serviceDay(new Date(start))).toBe(d);
-			expect(serviceDay(new Date(start - 1))).not.toBe(d);
-		}
-	});
-
 	it('serves the minutes of one service day', async () => {
 		for (const ts of ['2026-12-16T03:59', '2026-12-16T04:00', '2026-12-17T03:59', '2026-12-17T04:00']) {
 			db.sqlite.prepare('INSERT INTO network_minute VALUES (?, 1, 0, NULL, 2, 3, 4, 5)').run(`${ts}:00.000Z`);
@@ -166,7 +157,17 @@ describe('/export/network and /export/stations', () => {
 
 	it('serves the stations', async () => {
 		await seed();
-		expect(await (await call('/export/stations', auth())).json()).toEqual({ stations: [{ code: 'A', name: 'Alfa', lat: 41, lon: -8, railways: ['1'] }] });
+		const { stations } = (await (await call('/export/stations', auth())).json()) as { stations: unknown[] };
+		expect(stations).toHaveLength(464);
+		expect(stations[0]).toEqual({ code: '94-1000', name: 'Estação 1000', lat: 37, lon: -9, railways: ['1'] });
+	});
+
+	it('never serves the keys', async () => {
+		await seed();
+		expect(db.sqlite.prepare("SELECT value_json FROM state WHERE key = 'keys'").get()).toMatchObject({ value_json: expect.stringContaining('stub-v1') });
+		for (const p of ['/api/today', '/api/health', '/export/stations', '/export/trips?date=2026-12-16', '/export/network?date=2026-12-16']) {
+			expect(await (await call(p, auth())).text()).not.toContain('stub-v1');
+		}
 	});
 });
 
@@ -183,17 +184,40 @@ describe('/api', () => {
 		expect((await call('/api/today?x=2')).status).toBe(200);
 	});
 
-	it('health: ok only within ten minutes of a success', async () => {
-		expect((await call('/api/health')).status).toBe(503);
-		await seed(1, new Date(Date.now() - 9 * 60_000).toISOString());
-		const ok = await call('/api/health');
-		expect(ok.status).toBe(200);
-		expect(await ok.json()).toMatchObject({ ok: true, consecutiveFailures: 0, lastUpstreamStatus: null });
-		vi.setSystemTime(Date.now() + 10 * 60_000);
-		const stale = await call('/api/health');
-		vi.useRealTimers();
-		expect(stale.status).toBe(503);
-		expect(await stale.json()).toMatchObject({ ok: false });
+	it('health: ok only while both sides work', async () => {
+		const at = async (minutes: number) => {
+			vi.setSystemTime(started + minutes * 60_000);
+			const res = await call('/api/health');
+			vi.useRealTimers();
+			return [res.status, ((await res.json()) as { ok: boolean }).ok];
+		};
+		const started = Date.parse('2026-12-16T12:00:00Z');
+		expect(await at(0)).toEqual([503, false]);
+		await seed(1, started);
+		expect(await at(9)).toEqual([200, true]);
+		expect(await at(11)).toEqual([503, false]);
+
+		const set = (patch: object) => {
+			const { value_json } = db.sqlite.prepare("SELECT value_json FROM state WHERE key = 'memory'").get() as { value_json: string };
+			db.sqlite.prepare("UPDATE state SET value_json = ? WHERE key = 'memory'").run(JSON.stringify({ ...JSON.parse(value_json), ...patch }));
+		};
+		set({ liveSuccess: '2026-12-16T10:30:00.000Z' });
+		expect(await at(1)).toEqual([200, true]);
+		set({ liveSuccess: '2026-12-16T10:00:00.000Z' });
+		expect(await at(1)).toEqual([503, false]);
+		set({ liveSuccess: '2026-12-16T12:00:00.000Z', listSuccess: '2026-12-13T12:00:00.000Z' });
+		expect(await at(1)).toEqual([503, false]);
+	});
+
+	it('health: shows the contract fields only', async () => {
+		await seed(1);
+		expect(await (await call('/api/health')).json()).toEqual({
+			ok: false,
+			lastSuccess: '2026-12-16T12:00:00.000Z',
+			lastAttempt: '2026-12-16T12:00:00.000Z',
+			consecutiveFailures: 0,
+			lastUpstreamStatus: null,
+		});
 	});
 });
 

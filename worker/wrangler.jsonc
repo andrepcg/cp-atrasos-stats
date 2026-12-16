@@ -13,8 +13,7 @@
 		{
 			"binding": "DB",
 			"database_name": "cp-atrasos",
-			// PLACEHOLDER: replace with the id printed by `wrangler d1 create cp-atrasos`.
-			"database_id": "00000000-0000-0000-0000-000000000000",
+			"database_id": "7d8ee451-62f0-4e58-a28a-71724746c179",
 			"migrations_dir": "migrations"
 		}
 	],
@@ -23,7 +22,6 @@
 		"binding": "ASSETS",
 		"not_found_handling": "single-page-application",
 		"run_worker_first": ["/api/*", "/export/*"]
-	},
-	// Secrets (see .dev.vars.example) are set with `wrangler secret put`, never here.
-	"vars": { "CP_BASE_URL": "https://api-gateway.cp.pt" }
+	}
+	// The only secret, EXPORT_TOKEN, is set with `wrangler secret put` (see .dev.vars.example).
 }

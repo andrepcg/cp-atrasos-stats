@@ -1,11 +1,29 @@
 /** Every SQL statement of the Worker. Values only ever travel as bound parameters. */
-import type { NetworkMinute, StationRecord, StopRecord } from '@cp/shared';
-import type { StoredTrip } from './collect.ts';
+import { UNTRACKED, type NetworkMinute, type StationRecord, type StopRecord } from '@cp/shared';
+import type { ListedTrain, Service } from './cp.ts';
+import type { Vehicle } from './live.ts';
+import type { NewRun, Run } from './rules.ts';
 
 /** Receives the billing figures of a query. */
 export type Meter = (meta: D1Meta) => void;
 
-export type StateKey = 'roster' | 'live' | 'today' | 'health';
+// ---------------------------------------------------------------- state
+
+export type StateKey = 'memory' | 'keys' | 'live' | 'today';
+
+/** False when this tick, or a later one, already ran: cron delivers at least once and not always in order. */
+export async function claimTick(db: D1Database, iso: string, meter?: Meter): Promise<boolean> {
+	const { results, meta } = await db
+		.prepare(
+			`INSERT INTO state (key, value_json, updated_at) VALUES ('tick', 'null', ?1)
+			ON CONFLICT (key) DO UPDATE SET updated_at = excluded.updated_at WHERE excluded.updated_at > state.updated_at
+			RETURNING key`,
+		)
+		.bind(iso)
+		.all();
+	meter?.(meta);
+	return results.length > 0;
+}
 
 export async function readState(db: D1Database, keys: readonly StateKey[], meter?: Meter): Promise<Partial<Record<StateKey, string>>> {
 	const { results, meta } = await db
@@ -29,8 +47,104 @@ export function writeState(db: D1Database, values: Partial<Record<StateKey, stri
 		.bind(iso, ...entries.flat());
 }
 
-/** Column order of the JSON arrays given to json_each; must match tripValues. */
-const TRIP_FIELDS = [
+// ---------------------------------------------------------------- roster
+
+export interface RosterEntry {
+	trainNumber: number;
+	services: Service[];
+	fails: number;
+}
+
+/** Takes over CP's list. Unchanged entries cost no write. */
+export function writeRoster(db: D1Database, trains: readonly ListedTrain[]): D1PreparedStatement[] {
+	const json = JSON.stringify(trains.map((t) => [t.trainNumber, t.services]));
+	return [
+		db
+			.prepare(
+				`INSERT INTO roster (train_number, services_json) SELECT value ->> 0, value -> 1 FROM json_each(?1) WHERE true
+				ON CONFLICT (train_number) DO UPDATE SET services_json = excluded.services_json
+				WHERE services_json IS NOT excluded.services_json`,
+			)
+			.bind(json),
+		db.prepare('DELETE FROM roster WHERE train_number NOT IN (SELECT value ->> 0 FROM json_each(?1))').bind(json),
+	];
+}
+
+/** Trains that run without being in CP's list get into the roster this way. */
+export function addToRoster(db: D1Database, vehicles: readonly Vehicle[]): D1PreparedStatement {
+	const rows = vehicles.filter((v) => v.service.code).map((v) => [v.trainNumber, [[v.service.code, v.service.name]]]);
+	return db
+		.prepare(
+			`INSERT INTO roster (train_number, services_json) SELECT value ->> 0, value -> 1 FROM json_each(?1) WHERE true
+			ON CONFLICT (train_number) DO NOTHING`,
+		)
+		.bind(JSON.stringify(rows));
+}
+
+/** Where a number without a known departure time goes in the queue: after the first trains of the day. */
+const UNKNOWN_DEPARTURE = 5 * 60 + 30;
+
+/**
+ * Numbers whose timetable for `date` is still to be fetched: trains the live feed shows first, then
+ * by usual departure. In the small hours only those that usually depart before the service day starts.
+ */
+export async function readRoster(
+	db: D1Database,
+	o: { date: string; smallHours: boolean; running: readonly number[]; tick: number; limit: number },
+	meter?: Meter,
+): Promise<RosterEntry[]> {
+	const { results, meta } = await db
+		.prepare(
+			`SELECT train_number, services_json, fails FROM roster
+			WHERE day IS NOT ?1 AND retry <= ?2 ${o.smallHours ? 'AND dep < 240' : ''}
+			ORDER BY train_number IN (SELECT value FROM json_each(?3)) DESC,
+				CASE WHEN dep IS NULL THEN ${UNKNOWN_DEPARTURE} WHEN dep < 240 THEN dep + 1440 ELSE dep END,
+				train_number
+			LIMIT ?4`,
+		)
+		.bind(o.date, o.tick, JSON.stringify(o.running), o.limit)
+		.all<{ train_number: number; services_json: string; fails: number }>();
+	meter?.(meta);
+	return results.map((r) => ({ trainNumber: r.train_number, services: JSON.parse(r.services_json) as Service[], fails: r.fails }));
+}
+
+export interface RosterUpdate {
+	trainNumber: number;
+	/** null = still open */
+	day: string | null;
+	/** null = keep */
+	dep: number | null;
+	fails: number;
+	retry: number;
+}
+
+export function updateRoster(db: D1Database, updates: readonly RosterUpdate[]): D1PreparedStatement {
+	return db
+		.prepare(
+			`UPDATE roster SET day = coalesce(v.value ->> 1, day), dep = coalesce(v.value ->> 2, dep), fails = v.value ->> 3, retry = v.value ->> 4
+			FROM json_each(?1) v WHERE train_number = v.value ->> 0`,
+		)
+		.bind(JSON.stringify(updates.map((u) => [u.trainNumber, u.day, u.dep, u.fails, u.retry])));
+}
+
+// ---------------------------------------------------------------- trips
+
+/** Columns that timetable answers change, in the order of `changing`. */
+const CHANGING = ['status', 'delay', 'max_delay', 'has_disruptions', 'occupancy', 'stops_json', 'due', 'reads', 'misses', 'last_seen'] as const;
+const changing = (t: Run, iso: string): unknown[] => [
+	t.status,
+	t.delay,
+	t.maxDelay,
+	t.hasDisruptions ? 1 : 0,
+	t.occupancy,
+	JSON.stringify(t.stops),
+	t.due,
+	t.reads,
+	t.misses,
+	iso,
+];
+
+const FIXED = [
 	'run_date',
 	'train_number',
 	'service_code',
@@ -39,20 +153,20 @@ const TRIP_FIELDS = [
 	'origin_name',
 	'destination_code',
 	'destination_name',
-	'status',
-	'delay',
-	'max_delay',
-	'has_disruptions',
-	'occupancy',
-	'units_json',
-	'stops_json',
+	'dep_at',
+	'arr_at',
+	'overlay',
 	'first_seen',
-	'last_seen',
-	'finalized_at',
 ] as const;
 
-function tripValues(t: StoredTrip): unknown[] {
-	return [
+const INSERT_TRIPS = `
+INSERT INTO trips (${[...FIXED, ...CHANGING].join(', ')})
+SELECT ${[...FIXED, ...CHANGING].map((_, i) => `value ->> ${i}`).join(', ')} FROM json_each(?1) WHERE true
+ON CONFLICT (run_date, train_number) DO NOTHING`;
+
+/** A run that is already there has more history than a new one: it stays as it is. */
+export function insertTrips(db: D1Database, runs: readonly NewRun[], iso: string): D1PreparedStatement {
+	const rows = runs.map((t) => [
 		t.runDate,
 		t.trainNumber,
 		t.serviceCode,
@@ -61,34 +175,122 @@ function tripValues(t: StoredTrip): unknown[] {
 		t.originName,
 		t.destinationCode,
 		t.destinationName,
-		t.status,
-		t.delay,
-		t.maxDelay,
-		t.hasDisruptions ? 1 : 0,
-		t.occupancy,
-		t.units,
-		t.stops,
-		t.firstSeen,
-		t.lastSeen,
-		t.finalizedAt,
-	];
+		t.depAt,
+		t.arrAt,
+		t.overlay,
+		iso,
+		...changing(t, iso),
+	]);
+	return db.prepare(INSERT_TRIPS).bind(JSON.stringify(rows));
 }
 
-// first_seen stays as inserted and max_delay only grows, whatever a concurrent tick believed.
-const UPSERT_TRIPS = `
-INSERT INTO trips (${TRIP_FIELDS.join(', ')})
-SELECT ${TRIP_FIELDS.map((_, i) => `value ->> ${i}`).join(', ')} FROM json_each(?1) WHERE true
-ON CONFLICT (run_date, train_number) DO UPDATE SET
-	${TRIP_FIELDS.slice(2)
-		.filter((f) => f !== 'first_seen' && f !== 'max_delay')
-		.map((f) => `${f} = excluded.${f}`)
-		.join(', ')},
-	max_delay = max(ifnull(excluded.max_delay, trips.max_delay), ifnull(trips.max_delay, excluded.max_delay))
-WHERE excluded.last_seen >= trips.last_seen`;
+const UPDATE_TRIPS = `
+UPDATE trips SET ${CHANGING.map((f, i) => `${f} = v.value ->> ${i + 2}`).join(', ')}
+FROM json_each(?1) v
+WHERE run_date = v.value ->> 0 AND train_number = v.value ->> 1 AND trips.due IS NOT NULL AND last_seen <= v.value ->> ${CHANGING.length + 1}`;
 
-export function writeTrips(db: D1Database, trips: readonly StoredTrip[]): D1PreparedStatement {
-	return db.prepare(UPSERT_TRIPS).bind(JSON.stringify(trips.map(tripValues)));
+/** A settled run is never reopened, and an older tick never overwrites a newer one. */
+export function updateTrips(db: D1Database, runs: readonly Run[], iso: string): D1PreparedStatement {
+	return db.prepare(UPDATE_TRIPS).bind(JSON.stringify(runs.map((t) => [t.runDate, t.trainNumber, ...changing(t, iso)])));
 }
+
+export function postponeTrips(db: D1Database, trips: readonly { runDate: string; trainNumber: number; due: number }[]): D1PreparedStatement {
+	return db
+		.prepare(
+			`UPDATE trips SET due = v.value ->> 2 FROM json_each(?1) v
+			WHERE run_date = v.value ->> 0 AND train_number = v.value ->> 1 AND trips.due IS NOT NULL`,
+		)
+		.bind(JSON.stringify(trips.map((t) => [t.runDate, t.trainNumber, t.due])));
+}
+
+/** Runs to ask CP about, longest waiting first, whatever their run date. */
+export async function readDue(db: D1Database, tick: number, limit: number, meter?: Meter): Promise<Run[]> {
+	const { results, meta } = await db
+		.prepare(
+			`SELECT run_date, train_number, destination_code, dep_at, arr_at, overlay, ${CHANGING.join(', ')}
+			FROM trips WHERE due IS NOT NULL AND due <= ?1 ORDER BY due LIMIT ?2`,
+		)
+		.bind(tick, limit)
+		.all<TripDbRow & { dep_at: number; arr_at: number; overlay: string | null; due: number; reads: number; misses: number }>();
+	meter?.(meta);
+	return results.map((r) => ({
+		runDate: r.run_date,
+		trainNumber: r.train_number,
+		destinationCode: r.destination_code,
+		status: r.status,
+		delay: r.delay,
+		maxDelay: r.max_delay,
+		hasDisruptions: r.has_disruptions === 1,
+		occupancy: r.occupancy,
+		stops: JSON.parse(r.stops_json) as StopRecord[],
+		depAt: r.dep_at,
+		arrAt: r.arr_at,
+		due: r.due,
+		overlay: r.overlay,
+		reads: r.reads,
+		misses: r.misses,
+	}));
+}
+
+/**
+ * Adds what only the live feed knows: the highest delay in seconds, units, occupancy and
+ * cancellations. A row is written only when one of those, or its status, says something new.
+ * Settled runs stay as they are, except that a train without any data may turn out cancelled.
+ */
+const UPDATE_LIVE = `
+UPDATE trips SET
+	status = v.status,
+	delay = coalesce(v.delay, trips.delay),
+	max_delay = CASE WHEN v.seen IS NULL THEN max_delay ELSE max(v.seen, ifnull(max_delay, v.seen)) END,
+	has_disruptions = max(has_disruptions, v.disruptions),
+	occupancy = coalesce(v.occupancy, trips.occupancy),
+	units_json = ifnull(v.units, units_json),
+	last_seen = ?2
+FROM (
+	SELECT value ->> 0 AS run, value ->> 1 AS number, value ->> 2 AS status, value ->> 3 AS delay,
+		CASE WHEN value ->> 2 <> 'CANCELLED' THEN value ->> 3 END AS seen,
+		value ->> 4 AS disruptions, value ->> 5 AS occupancy, value ->> 6 AS units
+	FROM json_each(?1)
+) v
+WHERE run_date = v.run AND train_number = v.number AND last_seen <= ?2
+	AND (due IS NOT NULL OR (trips.status = '${UNTRACKED}' AND v.status = 'CANCELLED'))
+	AND (
+		v.seen > ifnull(max_delay, -1e9)
+		OR v.disruptions > has_disruptions
+		OR ifnull(v.occupancy <> ifnull(trips.occupancy, -1), 0)
+		OR ifnull(v.units <> units_json, 0)
+		OR (v.status <> trips.status AND (v.status IN ('CANCELLED', 'COMPLETED') OR trips.status IN ('NOT_STARTED', 'CANCELLED')))
+	)`;
+
+export function updateFromLive(db: D1Database, vehicles: readonly Vehicle[], iso: string): D1PreparedStatement {
+	const rows = vehicles.map((v) => [
+		v.run,
+		v.trainNumber,
+		v.status,
+		v.delay,
+		v.hasDisruptions ? 1 : 0,
+		v.occupancy,
+		v.units.length ? JSON.stringify(v.units) : null,
+	]);
+	return db.prepare(UPDATE_LIVE).bind(JSON.stringify(rows), iso);
+}
+
+/** DayCount[]; scheduled trains that have not departed yet count as not started */
+export function countDay(db: D1Database, date: string, tick: number): D1PreparedStatement {
+	return db
+		.prepare(
+			`SELECT service_code AS code, service_name AS name, sum(status = 'COMPLETED') AS completed,
+				sum(status = 'CANCELLED') AS cancelled, sum(status = 'NOT_STARTED' AND dep_at > ?2) AS notStarted
+			FROM trips WHERE run_date = ?1 GROUP BY service_code, service_name`,
+		)
+		.bind(date, tick);
+}
+
+const EXPORTED = [
+	...FIXED.filter((f) => f !== 'dep_at' && f !== 'arr_at' && f !== 'overlay'),
+	...CHANGING.filter((f) => f !== 'due' && f !== 'reads' && f !== 'misses'),
+	'units_json',
+] as const;
 
 interface TripDbRow {
 	run_date: string;
@@ -108,30 +310,7 @@ interface TripDbRow {
 	stops_json: string;
 	first_seen: string;
 	last_seen: string;
-	finalized_at: string | null;
 }
-
-export const tripKey = (run: string, trainNumber: number) => `${run}/${trainNumber}`;
-
-/** The stored rows of exactly these runs: one primary-key lookup each. */
-export async function readTrips(db: D1Database, keys: readonly [run: string, trainNumber: number][], meter?: Meter): Promise<Map<string, StoredTrip>> {
-	if (!keys.length) return new Map();
-	const { results, meta } = await db
-		.prepare(
-			`SELECT ${TRIP_FIELDS.map((f) => `t.${f}`).join(', ')} FROM json_each(?1) k
-			CROSS JOIN trips t ON t.run_date = k.value ->> 0 AND t.train_number = k.value ->> 1`,
-		)
-		.bind(JSON.stringify(keys))
-		.all<TripDbRow>();
-	meter?.(meta);
-	return new Map(results.map((r) => [tripKey(r.run_date, r.train_number), { ...plainFields(r), ...jsonFields(r) }]));
-}
-
-const jsonFields = (r: TripDbRow) => ({
-	units: JSON.parse(r.units_json) as string[],
-	stops: JSON.parse(r.stops_json) as StopRecord[],
-	finalizedAt: r.finalized_at,
-});
 
 const plainFields = (r: TripDbRow) => ({
 	runDate: r.run_date,
@@ -157,7 +336,7 @@ const plainFields = (r: TripDbRow) => ({
  */
 export async function exportTrips(db: D1Database, date: string, after: number, limit: number): Promise<{ trips: string[]; next: number | null }> {
 	const { results } = await db
-		.prepare(`SELECT ${TRIP_FIELDS.join(', ')} FROM trips WHERE run_date = ?1 AND train_number > ?2 ORDER BY train_number LIMIT ?3`)
+		.prepare(`SELECT ${EXPORTED.join(', ')} FROM trips WHERE run_date = ?1 AND train_number > ?2 ORDER BY train_number LIMIT ?3`)
 		.bind(date, after, limit + 1)
 		.all<TripDbRow>();
 	const page = results.slice(0, limit);
@@ -166,6 +345,8 @@ export async function exportTrips(db: D1Database, date: string, after: number, l
 		next: results.length > limit ? page.at(-1)!.train_number : null,
 	};
 }
+
+// ---------------------------------------------------------------- network and stations
 
 export function writeNetwork(db: D1Database, n: NetworkMinute): D1PreparedStatement {
 	return db

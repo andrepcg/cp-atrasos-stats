@@ -1,183 +1,374 @@
-/** One collector tick: load state, ask CP, merge, write. Four or five D1 queries. */
-import type { HealthResponse, TodayResponse } from '@cp/shared';
-import { decodeLive, decodeRoster, encodeLive, encodeRoster } from './codec.ts';
+/**
+ * One collector tick. The live feed and CP are separate: each commits its own results, and neither
+ * stops the other. A tick that fetches CP's train list (700 KB of JSON) does nothing else.
+ */
+import { parseHm, type TodayResponse } from '@cp/shared';
+import { cpClient, fetchKeys, sameKeys, type CpClient, type Keys, type TimetableAnswer } from './cp.ts';
+import { UpstreamError } from './http.ts';
+import { fetchVehicles, FRESH_MIN, summarise, type DayCount, type Snapshot } from './live.ts';
+import { readMemory, safeParse, type Memory } from './memory.ts';
+import { applyRead, backoff, callBudget, clockAt, expired, planRun, plausibleDates, postpone, unfinished, type Clock, type NewRun, type Run } from './rules.ts';
 import {
-	applyPolls,
-	choosePolls,
-	clockAt,
-	mergeTrip,
-	pickWrites,
-	replaceRoster,
-	rowBudget,
-	ROWS_PER_TICK,
-	sameTrip,
-	summarise,
-} from './collect.ts';
-import { UpstreamError, type TrainSource } from './cp.ts';
-import { readState, readTrips, tripKey, writeNetwork, writeState, writeStations, writeTrips, type Meter } from './store.ts';
+	addToRoster,
+	claimTick,
+	countDay,
+	insertTrips,
+	postponeTrips,
+	readDue,
+	readRoster,
+	readState,
+	updateFromLive,
+	updateRoster,
+	updateTrips,
+	writeNetwork,
+	writeRoster,
+	writeState,
+	writeStations,
+	type RosterEntry,
+	type RosterUpdate,
+} from './store.ts';
 
-const ROSTER_EVERY_MIN = 30;
-const ROSTER_RETRY_MIN = 5;
-/** Past this age new trains are being missed: keep collecting, but report unhealthy. */
-const ROSTER_MAX_AGE_MIN = 6 * 60;
-const STATIONS_EVERY_MIN = 24 * 60;
-const STATIONS_RETRY_MIN = 30;
-/** This many trains asked about without one usable answer is an upstream fault, not a quiet night. */
-const SUSPICIOUS_EMPTY = 20;
-
-export type Health = Omit<HealthResponse, 'ok'>;
+/** fe-config.json at most once in this many minutes, whatever happens. */
+const KEYS_EVERY_MIN = 5;
+const LIVE_EVERY_MIN = 2;
+/** Simultaneous CP calls. */
+const PARALLEL = 4;
+/** No new CP call after this: a tick must be over before the next one starts. */
+const DEADLINE_MS = 40_000;
+/** This many unusable answers and not one good one is an upstream fault, not a few odd trains. */
+const SUSPICIOUS = 5;
+/** Asked again after 10, 20 and 40 min, then given up for the day. */
+const MAX_TRAIN_FAILS = 4;
+/** A list this much shorter than the last one is taken for a broken answer. */
+const MIN_LIST_SHARE = 0.5;
 
 export interface TickResult {
-	outcome: 'ok' | 'degraded' | 'failed' | 'duplicate';
-	polled: number;
-	valid: number;
-	changed: number;
-	written: number;
-	running: number;
+	outcome: 'ok' | 'failed' | 'duplicate';
+	kind: 'list' | 'stations' | 'trains' | 'waiting';
+	cpCalls: number;
+	planned: number;
+	settled: number;
+	stillRunning: number;
+	noData: number;
+	postponed: number;
+	/** trains without a usable answer */
+	unusable: number;
+	/** vehicles in the live feed, null when it was not read */
+	live: number | null;
+	quota: number | null;
 	/** already safe to log */
 	errors: string[];
 	d1: { queries: number; rowsRead: number; rowsWritten: number };
 }
 
-/** `connect` may throw an UpstreamError when the configuration is incomplete. */
-export async function tick(db: D1Database, connect: () => TrainSource, scheduledTime: number): Promise<TickResult> {
-	const clock = clockAt(scheduledTime);
-	const result: TickResult = {
+export interface Options {
+	fetcher?: typeof fetch;
+	/** see Env.STUB_URL */
+	stub?: string | undefined;
+}
+
+interface Job {
+	train: number;
+	date: string;
+	/** a final read… */
+	run?: Run;
+	/** …or a schedule */
+	entry?: RosterEntry;
+}
+
+export async function tick(db: D1Database, scheduledTime: number, options: Options = {}): Promise<TickResult> {
+	return new Tick(db, clockAt(scheduledTime), options).run();
+}
+
+class Tick {
+	private readonly db: D1Database;
+	private readonly clock: Clock;
+	private readonly fetcher: typeof fetch;
+	private readonly stub: string | undefined;
+	private readonly started = Date.now();
+	private memory!: Memory;
+	private keys: Keys | null = null;
+	private snapshot: Snapshot | null = null;
+	private readonly result: TickResult = {
 		outcome: 'ok',
-		polled: 0,
-		valid: 0,
-		changed: 0,
-		written: 0,
-		running: 0,
+		kind: 'trains',
+		cpCalls: 0,
+		planned: 0,
+		settled: 0,
+		stillRunning: 0,
+		noData: 0,
+		postponed: 0,
+		unusable: 0,
+		live: null,
+		quota: null,
 		errors: [],
 		d1: { queries: 0, rowsRead: 0, rowsWritten: 0 },
 	};
-	const meter: Meter = (meta) => {
-		result.d1.queries++;
-		result.d1.rowsRead += meta.rows_read ?? 0;
-		result.d1.rowsWritten += meta.rows_written ?? 0;
-	};
-	const commit = async (statements: D1PreparedStatement[]) => {
-		for (const { meta } of await db.batch(statements)) meter(meta);
-	};
 
-	const state = await readState(db, ['roster', 'live', 'today', 'health'], meter);
-	const live = decodeLive(state.live);
-	// Cron delivers at least once, and a slow tick may finish after its successor.
-	if (live.tick >= clock.tick) return { ...result, outcome: 'duplicate' };
-
-	let { roster, tick: rosterTick } = decodeRoster(state.roster);
-	let lastUpstreamStatus: number | null = null;
-	const failed = (e: unknown) => {
-		if (!(e instanceof UpstreamError)) throw e;
-		result.errors.push(e.message);
-		lastUpstreamStatus = e.status;
-	};
-	const health = (ok: boolean): string => {
-		const old = safeHealth(state.health);
-		return JSON.stringify({
-			lastSuccess: ok ? clock.iso : old.lastSuccess,
-			lastAttempt: clock.iso,
-			consecutiveFailures: ok ? 0 : old.consecutiveFailures + 1,
-			lastUpstreamStatus: result.errors.length ? lastUpstreamStatus : old.lastUpstreamStatus,
-		} satisfies Health);
-	};
-
-	let newRoster: string | undefined;
-	try {
-		const source = connect();
-
-		if (clock.tick >= Math.max(rosterTick + ROSTER_EVERY_MIN, live.rosterRetry)) {
-			try {
-				roster = replaceRoster(live, roster, await source.trains(), clock);
-				rosterTick = clock.tick;
-				newRoster = encodeRoster(roster, clock.tick);
-			} catch (e) {
-				if (!roster.size) throw e;
-				failed(e);
-				live.rosterRetry = clock.tick + ROSTER_RETRY_MIN;
-			}
-		}
-
-		// The train list is a large payload too: skip the rotating slice in the tick that parses it.
-		const { numbers, cursor } = choosePolls(live, roster, clock, !newRoster);
-		const answers = numbers.length ? await source.details(numbers) : {};
-		const { changes, valid } = applyPolls(live, numbers, answers, roster, clock);
-		if (!valid && numbers.length >= SUSPICIOUS_EMPTY) throw new UpstreamError('details', 'no usable entries');
-		Object.assign(result, { polled: numbers.length, valid, changed: changes.length });
-
-		const picked = pickWrites(changes, rowBudget(live.rows, clock), clock);
-		const stored = await readTrips(db, picked.map(({ poll }) => [poll.run, poll.trainNumber]), meter);
-		const rows = picked.flatMap((c) => {
-			const prev = stored.get(tripKey(c.poll.run, c.poll.trainNumber)) ?? null;
-			const next = mergeTrip(c, prev, roster.get(c.poll.trainNumber), clock);
-			return sameTrip(prev, next) ? [] : [next];
-		});
-		const statements = rows.length ? [writeTrips(db, rows)] : [];
-
-		if (clock.tick >= live.stationsDue && !newRoster) {
-			try {
-				statements.push(writeStations(db, await source.stations()));
-				live.stationsDue = clock.tick + STATIONS_EVERY_MIN;
-			} catch (e) {
-				failed(e);
-				live.stationsDue = clock.tick + STATIONS_RETRY_MIN;
-			}
-		}
-
-		const utcDay = clock.iso.slice(0, 10);
-		live.rows = { day: utcDay, n: (live.rows.day === utcDay ? live.rows.n : 0) + rows.length + ROWS_PER_TICK };
-		live.cursor = cursor;
-		live.tick = clock.tick;
-		const { network, today } = summarise(live, roster, safeToday(state.today), clock);
-		const fresh = clock.tick - rosterTick <= ROSTER_MAX_AGE_MIN;
-
-		// One transaction: fingerprints in `live` and the rows they describe never disagree.
-		await commit([
-			...statements,
-			writeNetwork(db, network),
-			writeState(
-				db,
-				{
-					...(newRoster && { roster: newRoster }),
-					live: encodeLive(live),
-					today: JSON.stringify(today),
-					health: health(fresh),
-				},
-				clock.iso,
-			),
-		]);
-		result.written = rows.length;
-		result.running = network.running;
-		if (result.errors.length || !fresh) result.outcome = 'degraded';
-	} catch (e) {
-		if (!(e instanceof UpstreamError)) {
-			// our own fault or D1's: make it visible in the health and in the cron's status
-			await commit([writeState(db, { health: health(false) }, clock.iso)]).catch(() => {});
-			throw e;
-		}
-		failed(e);
-		result.outcome = 'failed';
-		await commit([writeState(db, { ...(newRoster && { roster: newRoster }), health: health(false) }, clock.iso)]);
+	constructor(db: D1Database, clock: Clock, { fetcher = fetch, stub }: Options) {
+		this.db = db;
+		this.clock = clock;
+		// the runtime's fetch must not be called as a method of something else
+		this.fetcher = (url, init) => fetcher(url, init);
+		this.stub = stub || undefined;
 	}
-	return result;
-}
 
-const NO_HEALTH: Health = { lastSuccess: null, lastAttempt: null, consecutiveFailures: 0, lastUpstreamStatus: null };
+	async run(): Promise<TickResult> {
+		const { clock, result } = this;
+		if (!(await claimTick(this.db, clock.iso, this.meter))) return { ...result, outcome: 'duplicate' };
+		const state = await readState(this.db, ['memory', 'keys', 'live', 'today'], this.meter);
+		const memory = (this.memory = readMemory(state.memory));
+		this.keys = safeParse<Keys>(state.keys);
+		this.snapshot = safeParse<Snapshot>(state.live);
 
-export function safeHealth(json: string | undefined): Health {
-	return { ...NO_HEALTH, ...safeParse<Health>(json) };
-}
+		const isDue = (day: string, retry: number) => day !== clock.day && clock.tick >= retry;
+		if (clock.tick < memory.cpRetry) result.kind = 'waiting';
+		else if (isDue(memory.listDay, memory.listRetry)) result.kind = 'list';
+		else if (isDue(memory.stationsDay, memory.stationsRetry)) result.kind = 'stations';
 
-function safeToday(json: string | undefined): TodayResponse | null {
-	const t = safeParse<TodayResponse>(json);
-	return Array.isArray(t?.series) ? t : null;
-}
+		if (result.kind !== 'list') await this.live(safeParse<TodayResponse>(state.today));
+		const statements = result.kind === 'waiting' ? [] : await this.cp();
+		const fresh = this.freshSnapshot();
+		// One row per minute although the feed is read every other minute: "how it was, as known then".
+		if (fresh) statements.push(writeNetwork(this.db, { ts: clock.iso, ...fresh.stats }));
+		await this.commit([...statements, writeState(this.db, { memory: JSON.stringify(memory) }, clock.iso)]);
+		result.quota = memory.quota;
+		return result;
+	}
 
-function safeParse<T>(json: string | undefined): T | null {
-	try {
-		return json ? (JSON.parse(json) as T) : null;
-	} catch {
-		return null;
+	private readonly meter = (meta: D1Meta) => {
+		this.result.d1.queries++;
+		this.result.d1.rowsRead += meta.rows_read ?? 0;
+		this.result.d1.rowsWritten += meta.rows_written ?? 0;
+	};
+
+	private async commit(statements: D1PreparedStatement[]): Promise<D1Result[]> {
+		const results = await this.db.batch(statements);
+		for (const { meta } of results) this.meter(meta);
+		return results;
+	}
+
+	private failed(e: unknown): UpstreamError {
+		if (!(e instanceof UpstreamError)) throw e;
+		this.result.outcome = 'failed';
+		this.result.errors.push(e.message);
+		return e;
+	}
+
+	private freshSnapshot(): Snapshot | null {
+		return this.snapshot && this.clock.tick - this.snapshot.tick <= FRESH_MIN ? this.snapshot : null;
+	}
+
+	// ------------------------------------------------------------ live feed
+
+	private async live(today: TodayResponse | null): Promise<void> {
+		const { db, clock, memory } = this;
+		if (clock.tick % LIVE_EVERY_MIN || clock.tick < memory.liveRetry) return;
+		try {
+			const vehicles = await fetchVehicles(this.fetcher, plausibleDates(clock.day), this.stub);
+			const results = await this.commit([
+				updateFromLive(db, vehicles, clock.iso),
+				addToRoster(db, vehicles),
+				countDay(db, clock.day, clock.tick),
+			]);
+			const summary = summarise(vehicles, results[2]!.results as DayCount[], Array.isArray(today?.series) ? today : null, clock);
+			await this.commit([writeState(db, { live: JSON.stringify(summary.snapshot), today: JSON.stringify(summary.today) }, clock.iso)]);
+			this.snapshot = summary.snapshot;
+			memory.liveSuccess = clock.iso;
+			memory.liveFails = 0;
+			this.result.live = vehicles.length;
+		} catch (e) {
+			const { retryAfter, refused } = this.failed(e);
+			memory.liveRetry = clock.tick + Math.max(retryAfter, backoff(refused ? 10 : LIVE_EVERY_MIN, memory.liveFails++, 60));
+		}
+	}
+
+	// ------------------------------------------------------------ CP
+
+	private async cp(): Promise<D1PreparedStatement[]> {
+		const { clock, memory, result } = this;
+		const statements: D1PreparedStatement[] = [];
+		memory.lastAttempt = clock.iso;
+		try {
+			if (memory.keysDay !== clock.day && clock.tick >= memory.keysTried + (this.keys ? 30 : KEYS_EVERY_MIN)) {
+				await this.renewKeys().catch((e) => {
+					// yesterday's keys will do while the config is unreachable
+					if (!this.keys) throw e;
+					this.failed(e);
+				});
+			}
+			if (!this.keys) throw new UpstreamError('CP config', 'no keys yet');
+			if (result.kind === 'list') statements.push(...(await this.list()));
+			else if (result.kind === 'stations') statements.push(await this.stations());
+			else await this.trains(statements);
+			memory.lastSuccess = clock.iso;
+			memory.consecutiveFailures = 0;
+		} catch (e) {
+			const { status, refused, retryAfter } = this.failed(e);
+			memory.lastUpstreamStatus = status;
+			const wait = backoff(refused ? 5 : 1, memory.consecutiveFailures++, refused ? 120 : 30);
+			memory.cpRetry = clock.tick + Math.min(12 * 60, Math.max(retryAfter, wait));
+		}
+		return statements;
+	}
+
+	/** True when CP now publishes other keys than the ones in use. */
+	private async renewKeys(): Promise<boolean> {
+		const { clock, memory } = this;
+		if (clock.tick < memory.keysTried + KEYS_EVERY_MIN) return false;
+		memory.keysTried = clock.tick;
+		const keys = await fetchKeys(this.fetcher, this.stub);
+		memory.keysDay = clock.day;
+		const changed = !sameKeys(this.keys, keys);
+		this.keys = keys;
+		if (changed) await this.commit([writeState(this.db, { keys: JSON.stringify(keys) }, clock.iso)]);
+		return changed;
+	}
+
+	/** Runs `use`, and once more when CP refused the keys and has published new ones since. */
+	private async withKeys<T>(use: (client: CpClient) => Promise<T>): Promise<T> {
+		const attempt = async () => {
+			const client = cpClient(this.keys!, this.fetcher, this.stub);
+			try {
+				return await use(client);
+			} finally {
+				this.memory.quota = client.quota ?? this.memory.quota;
+			}
+		};
+		try {
+			return await attempt();
+		} catch (e) {
+			if (!(e instanceof UpstreamError) || (e.status !== 401 && e.status !== 403)) throw e;
+			const changed = await this.renewKeys().catch((e) => (this.failed(e), false));
+			if (!changed) throw e;
+			return attempt();
+		}
+	}
+
+	private async list(): Promise<D1PreparedStatement[]> {
+		const { db, clock, memory, result } = this;
+		// Saved first: should this tick be killed for its CPU time, the next ones must get on with their work.
+		memory.listRetry = clock.tick + (memory.listSuccess ? 60 : 5);
+		await this.commit([writeState(db, { memory: JSON.stringify(memory) }, clock.iso)]);
+		result.cpCalls++;
+		const trains = await this.withKeys((cp) => cp.trains());
+		if (trains.length < memory.listSize * MIN_LIST_SHARE) throw new UpstreamError('CP trains', 'list is suspiciously short');
+		memory.listDay = clock.day;
+		memory.listSuccess = clock.iso;
+		memory.listSize = trains.length;
+		memory.rosterIdle = 0;
+		return writeRoster(db, trains);
+	}
+
+	private async stations(): Promise<D1PreparedStatement> {
+		const { clock, memory, result } = this;
+		memory.stationsRetry = clock.tick + 60;
+		result.cpCalls++;
+		const stations = await this.withKeys((cp) => cp.stations());
+		memory.stationsDay = clock.day;
+		return writeStations(this.db, stations);
+	}
+
+	/** Timetable calls: final reads of arrived trains, then the schedules of trains not asked about today. */
+	private async trains(statements: D1PreparedStatement[]): Promise<void> {
+		const { db, clock, memory, result } = this;
+		if (!memory.listSuccess) throw new UpstreamError('CP trains', 'no list yet');
+		const budget = callBudget(memory.quota);
+		const liveTrains = this.freshSnapshot()?.trains ?? {};
+		const date = clock.smallHours ?? clock.day;
+
+		let open: RosterEntry[] = [];
+		if (clock.tick >= memory.rosterIdle || date !== memory.rosterDate) {
+			memory.rosterDate = date;
+			const running = Object.keys(liveTrains).map(Number);
+			open = await readRoster(db, { date, smallHours: clock.smallHours !== null, running, tick: clock.tick, limit: budget }, this.meter);
+			if (!open.length) memory.rosterIdle = clock.tick + 10;
+		}
+
+		const reads: Run[] = [];
+		const changed: Run[] = [];
+		const postponed: { runDate: string; trainNumber: number; due: number }[] = [];
+		for (const run of await readDue(db, clock.tick, 2 * budget, this.meter)) {
+			const later = postpone(run, liveTrains[run.trainNumber], clock.tick);
+			if (expired(run, clock.tick)) changed.push(unfinished(run));
+			else if (later !== null) postponed.push({ ...run, due: later });
+			else reads.push(run);
+		}
+		result.postponed = postponed.length;
+		// Schedules get a third of the calls even then: early trains should be planned before they depart.
+		const maxReads = Math.max(Math.ceil((budget * 2) / 3), budget - open.length);
+		const jobs: Job[] = reads.slice(0, maxReads).map((run) => ({ train: run.trainNumber, date: run.runDate, run }));
+		for (const entry of open.slice(0, budget - jobs.length)) jobs.push({ train: entry.trainNumber, date, entry });
+
+		const { answers, error } = await this.ask(jobs);
+		const kinds = [...answers.values()].map((a) => a.kind);
+		result.unusable = kinds.filter((k) => k === 'bad').length;
+		if (result.unusable >= SUSPICIOUS && result.unusable === kinds.length) throw new UpstreamError('CP timetable', 'no usable answers', 500);
+
+		const planned: NewRun[] = [];
+		const roster: RosterUpdate[] = [];
+		const liveUp = this.freshSnapshot() !== null;
+		for (const [{ train: trainNumber, run, entry }, answer] of answers) {
+			const timetable = answer.kind === 'ok' ? answer.timetable : null;
+			if (run) changed.push(applyRead(run, timetable, clock.tick, liveUp));
+			else if (timetable) {
+				let plan = planRun(date, timetable, entry!.services, clock.tick);
+				// already arrived, as on the day of the first deploy: this answer is its final read, too
+				if (clock.tick >= plan.due!) plan = { ...plan, ...applyRead(plan, timetable, clock.tick, liveUp) };
+				planned.push(plan);
+				const { dep, arr } = timetable.stops[0]!;
+				roster.push({ trainNumber, day: date, dep: parseHm(dep ?? arr), fails: 0, retry: 0 });
+			} else {
+				const fails = answer.kind === 'bad' ? entry!.fails + 1 : 0;
+				const again = fails > 0 && fails < MAX_TRAIN_FAILS;
+				roster.push({ trainNumber, day: again ? null : date, dep: null, fails: again ? fails : 0, retry: again ? clock.tick + backoff(5, fails, 60) : 0 });
+			}
+		}
+		for (const r of [...changed, ...planned]) {
+			if (r.due === null) result.settled++;
+			else if (r.misses) result.noData++;
+			else if (r.reads) result.stillRunning++;
+		}
+		result.planned = planned.length;
+		if (planned.length) statements.push(insertTrips(db, planned, clock.iso));
+		if (changed.length) statements.push(updateTrips(db, changed, clock.iso));
+		if (postponed.length) statements.push(postponeTrips(db, postponed));
+		if (roster.length) statements.push(updateRoster(db, roster));
+
+		if (error) {
+			// What was answered is kept either way. A refusal stops us; one slow answer among good ones does not.
+			if (error.refused || !answers.size) throw error;
+			this.failed(error);
+		}
+	}
+
+	/** Asks until done, out of time, or the first failure that is not about a single train. */
+	private async ask(jobs: readonly Job[]): Promise<{ answers: Map<Job, TimetableAnswer>; error: UpstreamError | null }> {
+		const answers = new Map<Job, TimetableAnswer>();
+		const round = async (client: CpClient) => {
+			const queue = jobs.filter((j) => !answers.has(j));
+			let error: unknown = null;
+			const worker = async () => {
+				while (error === null && Date.now() - this.started < DEADLINE_MS) {
+					const job = queue.shift();
+					if (!job) return;
+					this.result.cpCalls++;
+					try {
+						answers.set(job, await client.timetable(job.train, job.date));
+					} catch (e) {
+						error ??= e;
+					}
+				}
+			};
+			await Promise.all(Array.from({ length: PARALLEL }, worker));
+			if (error !== null) throw error;
+		};
+		try {
+			if (jobs.length) await this.withKeys(round);
+			return { answers, error: null };
+		} catch (e) {
+			if (!(e instanceof UpstreamError)) throw e;
+			return { answers, error: e };
+		}
 	}
 }

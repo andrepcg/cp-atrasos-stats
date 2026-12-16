@@ -1,242 +1,408 @@
+/** Whole ticks against the stub: what ends up in D1, and how the upstreams are treated. */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { cpSource, parseStations, parseTrains, UpstreamError } from '../src/cp.ts';
-import type { Env } from '../src/env.ts';
-import { tick, type Health } from '../src/tick.ts';
+import { healthOf, readMemory } from '../src/memory.ts';
+import { clockAt } from '../src/rules.ts';
+import { tick } from '../src/tick.ts';
 import { testD1, type TestD1 } from './d1.ts';
-import { answer, FakeCp, info } from './fake.ts';
+import { StubUpstream } from './stub-cp.ts';
 
+const DAY = '2026-12-16';
 let db: TestD1;
-let cp: FakeCp;
+let cp: StubUpstream;
 let now: number;
+
+const ms = (hm: string, date = DAY) => Date.parse(`${date}T${hm}:00Z`);
 
 beforeEach(() => {
 	db = testD1();
-	cp = new FakeCp();
-	cp.list = [info(1)];
-	now = Date.parse('2026-12-16T12:00:00Z');
+	cp = new StubUpstream(0);
+	now = ms('04:00');
 });
 
 /** Runs the tick of the current minute and moves on to the next. */
-async function run() {
-	const r = await tick(db.d1, () => cp, now);
+async function run(fetcher = cp.fetch) {
+	cp.now = now;
+	const r = await tick(db.d1, now, { fetcher });
 	now += 60_000;
 	return r;
 }
-/** The very first tick only fetches the train list. */
-async function prime(...trains: number[]) {
-	cp.list = trains.map((n) => info(n));
-	now -= 60_000;
-	await run();
-	db.sqlite.exec('DELETE FROM network_minute');
+async function until(hm: string, date = DAY) {
+	const results = [];
+	while (now < ms(hm, date)) results.push(await run());
+	return results;
 }
 const rows = (sql: string) => db.sqlite.prepare(sql).all() as Record<string, unknown>[];
-const trip = (n = 1) => rows(`SELECT * FROM trips WHERE train_number = ${n}`)[0]!;
-const health = () => JSON.parse(rows("SELECT value_json FROM state WHERE key = 'health'")[0]!.value_json as string) as Health;
+const trip = (n: number, date = DAY) => {
+	const r = rows(`SELECT * FROM trips WHERE train_number = ${n} AND run_date = '${date}'`)[0]!;
+	const stops = JSON.parse(r.stops_json as string) as { arrDelay: number | null; depDelay: number | null }[];
+	return { ...(r as { status: string; max_delay: number | null }), stops };
+};
+const stateOf = (key: string) => rows(`SELECT value_json FROM state WHERE key = '${key}'`)[0]?.value_json as string | undefined;
+const memory = () => readMemory(stateOf('memory'));
+const health = () => healthOf(stateOf('memory'), now);
 
-describe('tick', () => {
-	it('stores a run from first sight to the confirmed end', async () => {
-		await prime(1);
-		cp.answers[1] = answer({ delay: 300, arr: [240, 300] });
-		expect(await run()).toMatchObject({ outcome: 'ok', polled: 1, written: 1 });
-		cp.answers[1] = answer({ status: 'COMPLETED', delay: null, arr: [null, null] });
-		await run();
-		expect(await run()).toMatchObject({ polled: 1, written: 0 }); // confirmation
-		expect(await run()).toMatchObject({ polled: 0, written: 0 });
-		expect(trip()).toMatchObject({
-			status: 'COMPLETED',
-			delay: 300,
-			max_delay: 300,
-			cancelled: 0,
-			destination_name: 'Charlie',
-			first_seen: '2026-12-16T12:00:00.000Z',
-			finalized_at: '2026-12-16T12:01:00.000Z',
-		});
-		expect(JSON.parse(trip().stops_json as string)[2]).toEqual({ code: 'C', arr: '13:00', dep: null, arrDelay: 300, depDelay: null, platform: null });
-		expect(rows('SELECT * FROM network_minute')).toHaveLength(4);
+describe('a day', () => {
+	it('fetches keys and the train list, then the stations, then the timetables', async () => {
+		cp.add(1, DAY, '10:00');
+		expect(await run()).toMatchObject({ outcome: 'ok', kind: 'list', cpCalls: 1, live: null });
+		expect(await run()).toMatchObject({ outcome: 'ok', kind: 'stations' });
+		expect(await run()).toMatchObject({ outcome: 'ok', kind: 'trains', planned: 1 });
+		expect(await run()).toMatchObject({ kind: 'trains', cpCalls: 0 });
+		expect(cp.calls).toMatchObject({ config: 1, trains: 1, stations: 1, timetable: 1, refused: 0 });
+		expect(rows('SELECT count(*) AS n FROM stations')).toEqual([{ n: 464 }]);
+		expect(trip(1)).toMatchObject({ status: 'NOT_STARTED', service_code: '4', service_name: 'Regional', origin_name: 'Estação 1', destination_name: 'Estação 3' });
 	});
 
-	it('writes no trip row when nothing changed', async () => {
-		await prime(1);
-		cp.answers[1] = answer();
-		await run();
-		expect(await run()).toMatchObject({ polled: 1, valid: 1, changed: 0, written: 0 });
+	it('follows a run from its schedule to its arrival with two calls', async () => {
+		cp.add(1, DAY, '10:00', [1, 4, 7]);
+		await until('10:40');
+		expect(cp.asked).toEqual([1, 1]);
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 420, due: null, first_seen: '2026-12-16T04:02:00.000Z', last_seen: '2026-12-16T10:28:00.000Z' });
+		// the live feed last said 257 s, then the final 7 min beat that
+		expect(trip(1).max_delay).toBe(420);
+		expect(trip(1).stops.map((s) => [s.arrDelay, s.depDelay])).toEqual([[null, 60], [240, 240], [420, null]]);
 	});
 
-	it('stores cancelled trains', async () => {
-		await prime(1);
-		cp.answers[1] = answer({ status: 'CANCELLED', delay: null });
-		await run();
-		expect(trip()).toMatchObject({ status: 'CANCELLED', cancelled: 1, delay: null });
+	it('gives a train that crosses midnight, and the service day, its final read under its own date', async () => {
+		cp.add(1, DAY, '23:50', [0, 0, 20]);
+		cp.add(1, '2026-12-17', '23:50', [0, 0, 0]);
+		cp.add(2, DAY, '23:00', Array(29).fill(45)); // due 03:40, arrives 04:25
+		now = ms('23:40');
+		await until('06:00', '2026-12-17');
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 1200 });
+		expect(trip(1, '2026-12-17')).toMatchObject({ status: 'NOT_STARTED', delay: null });
+		expect(trip(2)).toMatchObject({ status: 'COMPLETED', delay: 2700 });
 	});
 
-	it('is not thrown off by malformed neighbours', async () => {
-		await prime(1, 2, 3, 4);
-		cp.answers = { 1: answer({ delay: 60 }), 2: null, 3: { status: 'x' }, 4: { status: { runDate: 5 } } };
-		expect(await run()).toMatchObject({ outcome: 'ok', polled: 4, valid: 1, written: 1 });
+	it('asks for trains of the small hours before they depart, under the date they depart on', async () => {
+		cp.add(1, DAY, '00:40', [0, 0, 5]);
+		cp.add(1, '2026-12-17', '00:40', [0, 0, 9]);
+		await until('01:30', '2026-12-17');
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 300 });
+		expect(trip(1, '2026-12-17')).toMatchObject({ status: 'COMPLETED', delay: 540, first_seen: '2026-12-17T00:00:00.000Z' });
 	});
 
-	it('does nothing when the same tick is delivered twice, or late', async () => {
-		await prime(1);
-		cp.answers[1] = answer();
-		await run();
-		expect(await tick(db.d1, () => cp, now - 60_000)).toMatchObject({ outcome: 'duplicate' });
-		expect(await tick(db.d1, () => cp, now - 120_000)).toMatchObject({ outcome: 'duplicate' });
-		expect(cp.asked).toHaveLength(1);
+	it('asks only once a day about trains that do not run', async () => {
+		cp.add(1, DAY, '10:00');
+		cp.add(2, '2026-12-14', '10:00');
+		await until('09:00');
+		expect(cp.asked.filter((n) => n === 2)).toHaveLength(1);
+		expect(rows('SELECT train_number FROM trips')).toEqual([{ train_number: 1 }]);
 	});
 
-	it('lets the newer of two overlapping ticks win', async () => {
-		await run();
+	it('reads a train that arrived before the first deploy with a single call', async () => {
+		cp.add(1, DAY, '10:00', [0, 2, 3]);
+		now = ms('12:00');
+		await until('12:05');
+		expect(cp.asked).toEqual([1]);
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 180, due: null });
+	});
+
+	it('plans the trains of the live feed first, then by the usual departure', async () => {
+		cp.add(1, DAY, '18:00');
+		cp.add(2, DAY, '05:00');
+		cp.add(3, DAY, '11:55');
+		now = ms('11:58');
+		await until('12:01');
+		expect(cp.asked).toEqual([3, 1, 2]);
+		for (const n of [1, 2, 3]) cp.add(n, '2026-12-17', `${18 - 4 * n}:00`);
+		cp.asked = [];
+		now = ms('04:00', '2026-12-17');
+		await until('04:03', '2026-12-17');
+		expect(cp.asked.slice(-3)).toEqual([2, 3, 1]); // after the reads still owed to the day before
+	});
+
+	it('adds trains that run without being listed', async () => {
+		cp.add(1, DAY, '10:00');
+		await until('09:00');
+		cp.add(77, DAY, '09:00', [0, 1, 2, 3]);
+		await until('10:00');
+		expect(trip(77)).toMatchObject({ status: 'COMPLETED', delay: 180, service_name: 'Regional' });
+	});
+});
+
+describe('trains without usable data', () => {
+	it('become UNTRACKED after three reads', async () => {
+		cp.add(1, DAY, '10:00', [0, 0, 0], 'untracked');
+		await until('11:19');
+		expect(trip(1)).toMatchObject({ status: 'NOT_STARTED', misses: 2 });
+		await until('12:00');
+		expect(trip(1)).toMatchObject({ status: 'UNTRACKED', delay: null, max_delay: null, due: null });
+		expect(cp.asked).toHaveLength(4);
+	});
+
+	it('are not credited with the delays of the day before', async () => {
+		cp.add(1, '2026-12-15', '10:00', [3, 4, 5]);
+		cp.add(1, DAY, '10:00', [0, 0, 0], 'untracked');
+		await until('12:00');
+		expect(trip(1)).toMatchObject({ status: 'UNTRACKED', delay: null });
+		expect(trip(1).stops.every((s) => s.arrDelay === null && s.depDelay === null)).toBe(true);
+	});
+
+	it('are told apart from a run that repeats the delays of the day before', async () => {
+		cp.add(1, '2026-12-15', '10:00', [3, 4, 5]);
+		cp.add(1, DAY, '10:00', [3, 4, 5]);
+		await until('12:00');
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 300 });
+	});
+
+	it('are CANCELLED when the live feed says so, even though it forgets them', async () => {
+		cp.add(1, '2026-12-15', '10:00', [3, 4, 5]);
+		cp.add(1, DAY, '10:00', [0, 0, 0], 'cancelled');
+		await until('09:40');
+		expect(trip(1)).toMatchObject({ status: 'CANCELLED', max_delay: null });
+		await until('15:00');
+		expect(trip(1)).toMatchObject({ status: 'CANCELLED', due: null, max_delay: null });
+		expect(cp.asked).toEqual([1, 1]);
+		expect(rows('SELECT cancelled FROM network_minute ORDER BY ts DESC LIMIT 1')).toEqual([{ cancelled: 1 }]);
+		expect(JSON.parse(stateOf('today')!)).toMatchObject({ cancelled: 1, running: 0, notStarted: 0 });
+	});
+});
+
+describe('repeated and overlapping ticks', () => {
+	it('do nothing when delivered twice or late', async () => {
+		cp.add(1, DAY, '10:00');
+		await until('04:05');
+		const calls = { ...cp.calls };
+		for (const back of [1, 2]) expect(await tick(db.d1, now - back * 60_000, { fetcher: cp.fetch })).toMatchObject({ outcome: 'duplicate' });
+		expect(cp.calls).toEqual(calls);
+	});
+
+	it('let the newer one win', async () => {
+		cp.add(1, DAY, '10:00', [0, 0, 30]);
+		await until('10:23');
+		const before = trip(1);
 		let release!: () => void;
 		const gate = new Promise<void>((r) => (release = r));
-		const slow = new FakeCp();
-		slow.answers[1] = answer({ delay: 900 });
-		const details = slow.details.bind(slow);
-		slow.details = async (n) => (await gate, details(n));
-		const older = tick(db.d1, () => slow, now);
-		cp.answers[1] = answer({ delay: 60 });
-		await tick(db.d1, () => cp, now + 60_000);
+		const slow = (async (url: string, init: RequestInit) => {
+			const answer = await cp.fetch(url, init);
+			await gate;
+			return answer;
+		}) as unknown as typeof fetch;
+		cp.now = now;
+		db.sqlite.exec(`UPDATE trips SET due = ${now / 60_000}`);
+		const older = tick(db.d1, now, { fetcher: slow }); // reads the train as still running
+		await new Promise((r) => setTimeout(r, 20));
+		now = ms('10:51');
+		await run();
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 1800 });
+		const settled = trip(1);
 		release();
 		await older;
-		expect(trip()).toMatchObject({ delay: 60, last_seen: '2026-12-16T12:02:00.000Z' });
-		expect(rows("SELECT updated_at FROM state WHERE key <> 'roster'").map((r) => r.updated_at)).toEqual(Array(3).fill('2026-12-16T12:02:00.000Z'));
-		// and the next tick carries on
-		expect(await tick(db.d1, () => cp, now + 120_000)).toMatchObject({ outcome: 'ok', written: 0 });
-	});
-
-	it('recovers from lost state without touching known delays', async () => {
-		cp.answers[1] = answer({ delay: 300, arr: [240, 300] });
-		await run();
-		const before = trip();
-		db.sqlite.exec('DELETE FROM state');
-		cp.answers[1] = answer({ delay: null, arr: [null, 300] });
-		await run();
-		expect(trip()).toEqual(before);
-	});
-
-	it('refreshes the train list every 30 minutes and the stations once a day', async () => {
-		cp.answers[1] = answer({ status: 'NOT_STARTED', start: '23:00' });
-		for (let i = 0; i < 61; i++) await run();
-		expect(cp.calls).toEqual({ trains: 3, stations: 1 });
-		expect(rows('SELECT code, name, railways_json FROM stations')).toEqual([{ code: 'A', name: 'Alfa', railways_json: '["1"]' }]);
+		expect(trip(1)).toEqual(settled);
+		expect(before.status).toBe('IN_TRANSIT');
+		expect(rows("SELECT updated_at FROM state WHERE key IN ('memory', 'tick')")).toEqual(Array(2).fill({ updated_at: '2026-12-16T10:51:00.000Z' }));
 	});
 });
 
-describe('upstream failures', () => {
-	it('only touch the health, then recover', async () => {
-		await prime(1);
-		cp.answers[1] = answer();
-		await run();
-		const before = [rows('SELECT * FROM trips'), rows('SELECT * FROM network_minute'), rows("SELECT * FROM state WHERE key <> 'health'")];
-		cp.fail.details = 503;
-		expect(await run()).toMatchObject({ outcome: 'failed', errors: ['CP details: HTTP 503'] });
-		await run();
-		expect([rows('SELECT * FROM trips'), rows('SELECT * FROM network_minute'), rows("SELECT * FROM state WHERE key <> 'health'")]).toEqual(before);
-		expect(health()).toEqual({
-			lastSuccess: '2026-12-16T12:00:00.000Z',
-			lastAttempt: '2026-12-16T12:02:00.000Z',
-			consecutiveFailures: 2,
-			lastUpstreamStatus: 503,
-		});
+describe('keys', () => {
+	it('are renewed at once when CP replaces them', async () => {
+		cp.add(1, DAY, '10:00');
+		await until('10:00');
+		cp.rotateKeys();
+		const results = await until('10:40');
+		expect(results.every((r) => r.outcome === 'ok')).toBe(true);
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED' });
+		expect(cp.calls).toMatchObject({ config: 2, refused: 1 });
+		expect(health()).toMatchObject({ ok: true, consecutiveFailures: 0 });
+	});
+
+	it('are refreshed every day', async () => {
+		cp.add(1, DAY, '10:00');
+		await until('04:01', '2026-12-17');
+		expect(cp.calls).toMatchObject({ config: 2, trains: 2 });
+	});
+
+	it('that stay refused lead to long pauses, not to insistence', async () => {
+		cp.add(1, DAY, '10:00', [0, 0, 0]);
+		await until('10:00');
+		cp.calls.config = cp.calls.timetable = 0;
+		cp.fail.cp = 403;
+		const results = await until('14:00');
+		expect(health()).toMatchObject({ ok: false, lastUpstreamStatus: 403 });
+		expect(health().consecutiveFailures).toBe(cp.calls.timetable);
+		// 10:23, then 5, 10, 20, 40, 80 min apart
+		expect(cp.calls.timetable).toBe(6);
+		expect(cp.calls.config).toBe(6);
+		expect(results.filter((r) => r.kind === 'waiting').length).toBeGreaterThan(200);
+		// the live side never noticed
+		expect(rows(`SELECT count(*) AS n FROM network_minute WHERE ts >= '2026-12-16T10:00'`)).toEqual([{ n: 240 }]);
+	});
+
+	it('are never needed from a config that is down, once known', async () => {
+		cp.add(1, DAY, '10:00');
+		cp.add(1, '2026-12-17', '10:00', [0, 1, 2]);
+		await until('12:00');
+		cp.fail.config = 500;
+		await until('12:00', '2026-12-17');
+		expect(trip(1, '2026-12-17')).toMatchObject({ status: 'COMPLETED', delay: 120 });
+		expect(health().ok).toBe(true);
+	});
+
+	it('are waited for when there are none', async () => {
+		cp.fail.config = 'garbage';
+		await until('05:00');
+		expect(cp.calls.config).toBeLessThanOrEqual(12);
+		expect(cp.calls.trains).toBe(0);
+		expect(health()).toMatchObject({ ok: false, lastSuccess: null, lastUpstreamStatus: null });
 		cp.fail = {};
-		await run();
-		expect(health()).toMatchObject({ consecutiveFailures: 0, lastSuccess: '2026-12-16T12:03:00.000Z' });
+		cp.add(1, DAY, '10:00');
+		await until('06:00');
+		expect(trip(1)).toMatchObject({ status: 'NOT_STARTED' });
 	});
 
-	it('treat a suspiciously empty answer as one', async () => {
-		cp.list = Array.from({ length: 30 }, (_, i) => info(i + 1));
-		await run(); // only the train list
-		expect(await run()).toMatchObject({ outcome: 'failed', errors: ['CP details: no usable entries'] });
-		expect(health().lastUpstreamStatus).toBeNull();
-	});
-
-	it('carry on with the old train list, and turn unhealthy when it gets too old', async () => {
-		cp.answers[1] = answer();
-		await run();
-		cp.fail.trains = 500;
-		now += 30 * 60_000;
-		expect(await run()).toMatchObject({ outcome: 'degraded', polled: 1 });
-		expect(health()).toMatchObject({ consecutiveFailures: 0, lastUpstreamStatus: 500 });
-		const calls = cp.calls.trains;
-		await run();
-		expect(cp.calls.trains).toBe(calls); // backs off
-		now += 6 * 60 * 60_000;
-		expect(await run()).toMatchObject({ outcome: 'degraded' });
-		expect(health().consecutiveFailures).toBe(1);
-	});
-
-	it('do not stop the tick when only the stations fail', async () => {
-		cp.answers[1] = answer();
-		cp.fail.stations = 500;
-		await run();
-		expect(await run()).toMatchObject({ outcome: 'degraded', errors: ['CP stations: HTTP 500'] });
-		expect(health().consecutiveFailures).toBe(0);
-	});
-
-	it('include missing keys', async () => {
-		const r = await tick(db.d1, () => cpSource({ TRAVEL_API_KEY: 'k' } as Env), now);
-		expect(r.outcome).toBe('failed');
-		expect(health().consecutiveFailures).toBe(1);
-		expect(rows('SELECT * FROM network_minute')).toEqual([]);
+	it('appear in no result and no table but their own', async () => {
+		cp.add(1, DAY, '10:00');
+		const results = JSON.stringify(await until('04:10'));
+		expect(results).not.toContain('stub-v1');
+		expect(rows("SELECT key FROM state WHERE value_json LIKE '%stub-v1%'")).toEqual([{ key: 'keys' }]);
+		expect(stateOf('keys')).not.toContain('must-not-be-used');
 	});
 });
 
-describe('CP client', () => {
-	const env = {
-		TRAVEL_API_KEY: 'key-T',
-		TRAVEL_CONNECT_ID: 'id-T',
-		TRAVEL_CONNECT_SECRET: 'sec-T',
-		REALTIME_API_KEY: 'key-R',
-		REALTIME_CONNECT_ID: 'id-R',
-		REALTIME_CONNECT_SECRET: 'sec-R',
-		USER_AGENT: 'agent',
-		CP_BASE_URL: 'http://stub',
-	} as Env;
-	const replying = (res: () => Response | Promise<Response>) => {
-		const seen: { url: string; init: RequestInit }[] = [];
-		const source = cpSource(env, (async (url: string, init: RequestInit) => {
-			seen.push({ url, init });
-			return res();
-		}) as unknown as typeof fetch);
-		return { source, seen };
-	};
-
-	it('sends each API its own keys and never follows redirects', async () => {
-		const { source, seen } = replying(() => Response.json({}));
-		await source.details([1, 2]);
-		expect(seen[0]).toMatchObject({
-			url: 'http://stub/cp/services/realtime-api/trains/details',
-			init: { method: 'POST', body: '[1,2]', redirect: 'manual', headers: { 'x-api-key': 'key-R', 'x-cp-connect-id': 'id-R', 'x-cp-connect-secret': 'sec-R', 'User-Agent': 'agent' } },
-		});
-		await expect(source.trains()).rejects.toThrow('CP trains: no usable entries');
-		expect(seen[1]!.init.headers).toMatchObject({ 'x-api-key': 'key-T' });
+describe('upstream trouble', () => {
+	it('429 stops all CP calls and honours Retry-After', async () => {
+		for (let n = 1; n <= 40; n++) cp.add(n, DAY, '10:00');
+		await until('04:02');
+		const limited = (async (url: string, init: RequestInit) =>
+			url.includes('timetable') ? new Response('', { status: 429, headers: { 'Retry-After': '1800' } }) : cp.fetch(url, init)) as unknown as typeof fetch;
+		expect(await run(limited)).toMatchObject({ outcome: 'failed', errors: ['CP timetable: HTTP 429'] });
+		expect(memory()).toMatchObject({ lastUpstreamStatus: 429, consecutiveFailures: 1, cpRetry: ms('04:32') / 60_000 });
+		const before = cp.calls.timetable;
+		await until('04:32');
+		expect(cp.calls.timetable).toBe(before);
+		await until('04:35');
+		expect(rows('SELECT count(*) AS n FROM trips')).toEqual([{ n: 40 }]);
+		expect(health()).toMatchObject({ ok: true, consecutiveFailures: 0 });
 	});
 
-	it.each([
-		['an HTTP error', () => new Response('key-R sec-R', { status: 403 }), 'CP details: HTTP 403', 403],
-		['a redirect', () => new Response(null, { status: 302, headers: { Location: 'http://evil' } }), 'CP details: HTTP 302', 302],
-		['a page instead of JSON', () => new Response('<html>key-R'), 'CP details: invalid JSON', null],
-		['a list instead of an object', () => Response.json([]), 'CP details: unexpected payload', null],
-		['a network error', () => Promise.reject(new TypeError('connect failed with key-R')), 'CP details: network error', null],
-		['a timeout', () => Promise.reject(new DOMException('key-R', 'TimeoutError')), 'CP details: timeout', null],
-	])('reports %s without leaking anything', async (_, res, message, status) => {
-		const e = await replying(res).source.details([1]).catch((e: unknown) => e);
-		expect(e).toBeInstanceOf(UpstreamError);
-		expect(e).toMatchObject({ message, status });
+	it('keeps what was answered before a failure and carries on', async () => {
+		for (let n = 1; n <= 40; n++) cp.add(n, DAY, '10:00');
+		await until('04:02');
+		let calls = 0;
+		const flaky = (async (url: string, init: RequestInit) => {
+			if (url.includes('timetable') && ++calls === 10) throw new DOMException('slow', 'TimeoutError');
+			return cp.fetch(url, init);
+		}) as unknown as typeof fetch;
+		expect(await run(flaky)).toMatchObject({ outcome: 'failed', errors: ['CP timetable: timeout'] });
+		const n = rows('SELECT count(*) AS n FROM trips')[0]!.n as number;
+		expect(n).toBeGreaterThanOrEqual(9);
+		expect(n).toBeLessThan(25);
+		expect(health().consecutiveFailures).toBe(0);
+		await until('04:06');
+		expect(rows('SELECT count(*) AS n FROM trips')).toEqual([{ n: 40 }]);
 	});
 
-	it('names missing secrets but shows no value', () => {
-		expect(() => cpSource({ ...env, REALTIME_API_KEY: '' })).toThrow('CP config: missing REALTIME_API_KEY');
+	it('takes error answers for every train as an outage, not as news about the trains', async () => {
+		for (let n = 1; n <= 10; n++) cp.add(n, DAY, '10:00');
+		await until('04:02');
+		const broken = (async (url: string, init: RequestInit) =>
+			url.includes('timetable') ? Response.json({ error: 'SIV:SCH:01' }, { status: 500 }) : cp.fetch(url, init)) as unknown as typeof fetch;
+		expect(await run(broken)).toMatchObject({ outcome: 'failed', unusable: 10 });
+		expect(memory()).toMatchObject({ consecutiveFailures: 1, lastUpstreamStatus: 500 });
+		expect(rows('SELECT count(*) AS n FROM roster WHERE fails > 0 OR day IS NOT NULL')).toEqual([{ n: 0 }]);
 	});
 
-	it('skips unusable list entries', () => {
-		const good = { trainNumber: 121, trainService: { code: 'AP', designation: ' Alfa Pendular ' }, trainOrigin: null, trainDestination: { code: '94-1' } };
-		expect(parseTrains([null, 'x', {}, { trainNumber: -1 }, { trainNumber: 1.5 }, good, { ...good, trainOrigin: { code: 'dup' } }])).toEqual([
-			{ trainNumber: 121, serviceCode: 'AP', serviceName: 'Alfa Pendular', originCode: '', originName: '', destinationCode: '94-1', destinationName: '' },
+	it('gives up for the day on a single train CP cannot look up', async () => {
+		cp.add(1, DAY, '10:00');
+		cp.add(2, DAY, '10:00');
+		let asked = 0;
+		const odd = (async (url: string, init: RequestInit) =>
+			url.includes('/trains/2/') ? (asked++, Response.json({ error: 'SIV:SCH:01' }, { status: 500 })) : cp.fetch(url, init)) as unknown as typeof fetch;
+		while (now < ms('09:00')) await run(odd);
+		expect(asked).toBe(4);
+		expect(rows('SELECT train_number, day, fails FROM roster ORDER BY 1')).toEqual([
+			{ train_number: 1, day: DAY, fails: 0 },
+			{ train_number: 2, day: DAY, fails: 0 },
 		]);
-		expect(parseTrains({ error: 'x' })).toEqual([]);
-		const station = { code: '94-1', designation: 'Um', latitude: '41.1', longitude: '-8.5', railways: ['1', 2] };
-		expect(parseStations([null, { ...station, latitude: 'x' }, { ...station, code: 7 }, station])).toEqual([
-			{ code: '94-1', name: 'Um', lat: 41.1, lon: -8.5, railways: ['1', '2'] },
-		]);
+		expect(health().ok).toBe(true);
 	});
+
+	it('keeps working with the old train list', async () => {
+		cp.add(1, DAY, '10:00');
+		cp.add(1, '2026-12-17', '10:00');
+		await until('04:00', '2026-12-17');
+		const noList = (async (url: string, init: RequestInit) => (url.endsWith('/trains') ? new Response('[]') : cp.fetch(url, init))) as unknown as typeof fetch;
+		expect(await run(noList)).toMatchObject({ outcome: 'failed', kind: 'list', errors: ['CP trains: no usable entries'] });
+		while (now < ms('04:05', '2026-12-17')) await run(noList);
+		expect(trip(1, '2026-12-17')).toMatchObject({ status: 'NOT_STARTED' });
+		expect(health()).toMatchObject({ ok: true, consecutiveFailures: 0 });
+		expect(memory().listDay).toBe(DAY);
+	});
+
+	it('rejects a list that lost half of its trains', async () => {
+		for (let n = 1; n <= 10; n++) cp.add(n, DAY, '10:00');
+		await until('04:00', '2026-12-17');
+		const short = (async (url: string, init: RequestInit) =>
+			url.endsWith('/trains') ? Response.json([{ trainNumber: 1, trainService: { code: '4' } }]) : cp.fetch(url, init)) as unknown as typeof fetch;
+		expect(await run(short)).toMatchObject({ outcome: 'failed', errors: ['CP trains: list is suspiciously short'] });
+		expect(rows('SELECT count(*) AS n FROM roster')).toEqual([{ n: 10 }]);
+	});
+});
+
+describe('the two sides are independent', () => {
+	it('CP carries on without the live feed, which is then asked less and less', async () => {
+		cp.fail.live = 503;
+		cp.add(1, DAY, '10:00', [1, 2, 30]);
+		await until('11:15');
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 1800, max_delay: 1800 });
+		expect(rows('SELECT * FROM network_minute')).toEqual([]);
+		expect(cp.calls.live).toBeLessThan(14);
+		expect(stateOf('today')).toBeUndefined();
+		// not ok because of the live feed: the CP fields are all good
+		expect(health()).toMatchObject({ ok: false, consecutiveFailures: 0, lastSuccess: '2026-12-16T11:14:00.000Z' });
+	});
+
+	it('the live feed carries on without CP', async () => {
+		cp.add(1, DAY, '10:00', [5, 5, 5]);
+		await until('09:00');
+		cp.fail.cp = 500;
+		await until('12:00');
+		expect(trip(1)).toMatchObject({ status: 'IN_TRANSIT', max_delay: 317 });
+		expect(rows('SELECT max(running) AS r FROM network_minute')).toEqual([{ r: 1 }]);
+		expect(health().ok).toBe(false);
+		cp.fail = {};
+		await until('12:40');
+		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 300 });
+	});
+
+	it('every minute gets a network row while the snapshot is fresh', async () => {
+		cp.add(1, DAY, '10:00');
+		await until('05:00');
+		expect(rows('SELECT count(*) AS n FROM network_minute')).toEqual([{ n: 58 }]); // from 04:02 on
+		cp.fail.live = 500;
+		await until('05:30');
+		expect(rows('SELECT max(ts) AS ts FROM network_minute')).toEqual([{ ts: '2026-12-16T05:01:00.000Z' }]);
+	});
+
+	it('one failed fetch leaves no gap', async () => {
+		cp.add(1, DAY, '10:00');
+		await until('05:00');
+		cp.fail.live = 500;
+		await run();
+		cp.fail = {};
+		await until('05:10');
+		expect(rows(`SELECT count(*) AS n FROM network_minute WHERE ts >= '2026-12-16T05:00'`)).toEqual([{ n: 10 }]);
+	});
+});
+
+describe('a whole simulated network', () => {
+	it('ends up as it really was, within the limits', async () => {
+		cp = new StubUpstream(250);
+		cp.quota = 0;
+		const results = await until('06:00', '2026-12-18');
+		expect(results.filter((r) => r.outcome !== 'ok')).toEqual([]);
+		expect(Math.max(...results.map((r) => r.cpCalls))).toBeLessThanOrEqual(12);
+		expect(Math.max(...results.map((r) => r.d1.queries))).toBeLessThan(20);
+		for (const date of [DAY, '2026-12-17']) {
+			const got = new Map(rows(`SELECT train_number, status, stops_json FROM trips WHERE run_date = '${date}'`).map((r) => [r.train_number, r]));
+			expect(got.size).toBe(cp.day(date).size);
+			for (const [n, real] of cp.day(date)) {
+				const { status, arrival } = cp.truth(real);
+				const r = got.get(n)!;
+				expect([date, n, r.status, JSON.parse(r.stops_json as string).at(-1).arrDelay]).toEqual([date, n, status, arrival]);
+			}
+		}
+		expect(clockAt(now).day).toBe('2026-12-18');
+	}, 60_000);
 });

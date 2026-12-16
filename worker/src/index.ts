@@ -1,14 +1,13 @@
 import { error, handleApi } from './api.ts';
-import { cpSource } from './cp.ts';
 import type { Env } from './env.ts';
 import { tick } from './tick.ts';
 
 export default {
 	async scheduled(controller, env) {
 		const started = Date.now();
-		const result = await tick(env.DB, () => cpSource(env), controller.scheduledTime);
+		const result = await tick(env.DB, controller.scheduledTime, { stub: env.STUB_URL });
 		const line = JSON.stringify({ ...result, ms: Date.now() - started });
-		if (result.outcome === 'ok' || result.outcome === 'duplicate') console.log(line);
+		if (result.outcome !== 'failed') console.log(line);
 		else console.error(line);
 	},
 

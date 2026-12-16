@@ -1,0 +1,551 @@
+{
+	"_source": "Real answers of 2026-12-16, coordinates removed",
+	"completed": {
+		"trainNumber": 120,
+		"serviceCode": {
+			"code": "AP",
+			"designation": "Alfa Pendular"
+		},
+		"lastStationCode": "94-30007",
+		"delay": 12,
+		"status": "COMPLETED",
+		"hasDisruptions": false,
+		"duration": "02h59",
+		"messages": [],
+		"trainStops": [
+			{
+				"station": {
+					"code": "94-2006",
+					"designation": "Porto Campanhã"
+				},
+				"departure": "07:31",
+				"platform": "8",
+				"delay": 2,
+				"ETD": "07:32"
+			},
+			{
+				"station": {
+					"code": "94-39164",
+					"designation": "Vila Nova de Gaia - Devesas"
+				},
+				"arrival": "07:35",
+				"departure": "07:36",
+				"platform": "2",
+				"delay": 4,
+				"ETA": "07:38",
+				"ETD": "07:40"
+			},
+			{
+				"station": {
+					"code": "94-38000",
+					"designation": "Aveiro"
+				},
+				"arrival": "08:13",
+				"departure": "08:15",
+				"platform": "4",
+				"delay": 1,
+				"ETA": "08:14",
+				"ETD": "08:16"
+			},
+			{
+				"station": {
+					"code": "94-36004",
+					"designation": "Coimbra-B"
+				},
+				"arrival": "08:42",
+				"departure": "08:44",
+				"platform": "2",
+				"delay": 8,
+				"ETA": "08:50",
+				"ETD": "08:52"
+			},
+			{
+				"station": {
+					"code": "94-31039",
+					"designation": "Lisboa Oriente"
+				},
+				"arrival": "10:22",
+				"departure": "10:23",
+				"platform": "8",
+				"delay": 14,
+				"ETA": "10:33",
+				"ETD": "10:36"
+			},
+			{
+				"station": {
+					"code": "94-30007",
+					"designation": "Lisboa Santa Apolónia"
+				},
+				"arrival": "10:30",
+				"platform": "1",
+				"delay": 12,
+				"ETA": "10:41"
+			}
+		]
+	},
+	"running": {
+		"trainNumber": 122,
+		"serviceCode": {
+			"code": "AP",
+			"designation": "Alfa Pendular"
+		},
+		"lastStationCode": "94-31039",
+		"delay": 21,
+		"status": "IN_TRANSIT",
+		"hasDisruptions": false,
+		"duration": "02h59",
+		"messages": [],
+		"trainStops": [
+			{
+				"station": {
+					"code": "94-2006",
+					"designation": "Porto Campanhã"
+				},
+				"departure": "09:31",
+				"platform": "8",
+				"delay": 12,
+				"ETD": "09:42"
+			},
+			{
+				"station": {
+					"code": "94-39164",
+					"designation": "Vila Nova de Gaia - Devesas"
+				},
+				"arrival": "09:35",
+				"departure": "09:36",
+				"platform": "2",
+				"delay": 14,
+				"ETA": "09:48",
+				"ETD": "09:50"
+			},
+			{
+				"station": {
+					"code": "94-38000",
+					"designation": "Aveiro"
+				},
+				"arrival": "10:13",
+				"departure": "10:15",
+				"platform": "4",
+				"delay": 11,
+				"ETA": "10:23",
+				"ETD": "10:26"
+			},
+			{
+				"station": {
+					"code": "94-36004",
+					"designation": "Coimbra-B"
+				},
+				"arrival": "10:42",
+				"departure": "10:44",
+				"platform": "2",
+				"delay": 14,
+				"ETA": "10:56",
+				"ETD": "10:58"
+			},
+			{
+				"station": {
+					"code": "94-31039",
+					"designation": "Lisboa Oriente"
+				},
+				"arrival": "12:22",
+				"departure": "12:23",
+				"platform": "8",
+				"delay": 21,
+				"ETA": "12:41",
+				"ETD": "12:44"
+			},
+			{
+				"station": {
+					"code": "94-30007",
+					"designation": "Lisboa Santa Apolónia"
+				},
+				"arrival": "12:30",
+				"platform": "1",
+				"delay": 21,
+				"ETA": "12:51"
+			}
+		]
+	},
+	"untracked": {
+		"trainNumber": 19520,
+		"serviceCode": {
+			"code": "U",
+			"designation": "Urbano"
+		},
+		"hasDisruptions": false,
+		"duration": "00h32",
+		"messages": [],
+		"trainStops": [
+			{
+				"station": {
+					"code": "94-69229",
+					"designation": "São Pedro do Estoril"
+				},
+				"departure": "09:32",
+				"platform": "3"
+			},
+			{
+				"station": {
+					"code": "94-69203",
+					"designation": "Parede"
+				},
+				"arrival": "09:34",
+				"departure": "09:35",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69187",
+					"designation": "Carcavelos"
+				},
+				"arrival": "09:37",
+				"departure": "09:37",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69179",
+					"designation": "Oeiras"
+				},
+				"arrival": "09:40",
+				"departure": "09:40",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69161",
+					"designation": "Santo Amaro"
+				},
+				"arrival": "09:41",
+				"departure": "09:42",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69146",
+					"designation": "Paço de Arcos"
+				},
+				"arrival": "09:45",
+				"departure": "09:45",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69120",
+					"designation": "Caxias"
+				},
+				"arrival": "09:47",
+				"departure": "09:47",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69104",
+					"designation": "Cruz Quebrada"
+				},
+				"arrival": "09:50",
+				"departure": "09:50",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69088",
+					"designation": "Algés"
+				},
+				"arrival": "09:52",
+				"departure": "09:53",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69054",
+					"designation": "Belém"
+				},
+				"arrival": "09:56",
+				"departure": "09:56",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69039",
+					"designation": "Alcântara - Mar"
+				},
+				"arrival": "09:59",
+				"departure": "09:59",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69013",
+					"designation": "Santos"
+				},
+				"arrival": "10:01",
+				"departure": "10:02",
+				"platform": "2"
+			},
+			{
+				"station": {
+					"code": "94-69005",
+					"designation": "Cais do Sodré"
+				},
+				"arrival": "10:04",
+				"platform": "6"
+			}
+		]
+	},
+	"doesNotRun": {
+		"status": 500,
+		"error": "SIV:TSU:10",
+		"description": "Train [19006] not valid for date [2026-12-16]"
+	},
+	"unknownTrain": {
+		"status": 500,
+		"error": "SIV:SCH:01",
+		"description": "Falha do Sistema\nPor favor tente novamente\nSIV:SCH:01",
+		"message": "Erro inesperado"
+	},
+	"vehicles": [
+		{
+			"agencyId": "CP",
+			"trainNumber": 122,
+			"runDate": "2026-12-16",
+			"delay": 1232,
+			"lastStation": "94-31039",
+			"status": "IN_TRANSIT",
+			"hasDisruptions": false,
+			"lastStationPlatform": "8",
+			"gtfs": {
+				"tripId": "122_20261213",
+				"stopId": "94_30007",
+				"stopIdWithPlatform": "94_30007_1",
+				"stopSequence": 5
+			},
+			"skippedStops": [],
+			"timestamp": 1797425207370,
+			"service": {
+				"code": "1",
+				"designation": "Alfa Pendular"
+			},
+			"origin": {
+				"code": "94-2006",
+				"designation": "Porto Campanhã"
+			},
+			"destination": {
+				"code": "94-30007",
+				"designation": "Lisboa Santa Apolónia"
+			}
+		},
+		{
+			"agencyId": "CP",
+			"trainNumber": 124,
+			"runDate": "2026-12-16",
+			"delay": 494,
+			"lastStation": "94-38000",
+			"status": "IN_TRANSIT",
+			"hasDisruptions": false,
+			"lastStationPlatform": "4",
+			"gtfs": {
+				"tripId": "124_20261213",
+				"stopId": "94_36004",
+				"stopIdWithPlatform": "94_36004_2",
+				"stopSequence": 3
+			},
+			"skippedStops": [],
+			"timestamp": 1797425207370,
+			"service": {
+				"code": "1",
+				"designation": "Alfa Pendular"
+			},
+			"origin": {
+				"code": "94-2006",
+				"designation": "Porto Campanhã"
+			},
+			"destination": {
+				"code": "94-30007",
+				"designation": "Lisboa Santa Apolónia"
+			}
+		},
+		{
+			"agencyId": "CP",
+			"trainNumber": 125,
+			"runDate": "2026-12-16",
+			"delay": -37,
+			"lastStation": "94-31039",
+			"status": "IN_TRANSIT",
+			"hasDisruptions": false,
+			"lastStationPlatform": "5",
+			"gtfs": {
+				"tripId": "125_20261213",
+				"stopId": "94_36004",
+				"stopIdWithPlatform": "94_36004_1",
+				"stopSequence": 2
+			},
+			"skippedStops": [],
+			"timestamp": 1797425207370,
+			"service": {
+				"code": "1",
+				"designation": "Alfa Pendular"
+			},
+			"origin": {
+				"code": "94-30007",
+				"designation": "Lisboa Santa Apolónia"
+			},
+			"destination": {
+				"code": "94-2006",
+				"designation": "Porto Campanhã"
+			}
+		},
+		{
+			"agencyId": "CP",
+			"trainNumber": 684,
+			"runDate": "2026-12-16",
+			"delay": 0,
+			"lastStation": "94-75002",
+			"status": "AT_ORIGIN",
+			"hasDisruptions": false,
+			"lastStationPlatform": "2",
+			"gtfs": {
+				"tripId": "684_20261213",
+				"stopId": "94_75002",
+				"stopIdWithPlatform": "94_75002_2",
+				"stopSequence": 0
+			},
+			"skippedStops": [],
+			"timestamp": 1797425097478,
+			"service": {
+				"code": "2",
+				"designation": "Intercidades"
+			},
+			"origin": {
+				"code": "94-75002",
+				"designation": "Beja"
+			},
+			"destination": {
+				"code": "94-83006",
+				"designation": "Évora"
+			}
+		}
+	],
+	"trains": [
+		{
+			"trainNumber": 120,
+			"trainService": {
+				"code": "1",
+				"designation": "Alfa Pendular"
+			},
+			"trainOrigin": {
+				"code": "94-2006",
+				"designation": "Porto Campanhã"
+			},
+			"trainDestination": {
+				"code": "94-30007",
+				"designation": "Lisboa Santa Apolónia"
+			}
+		},
+		{
+			"trainNumber": 120,
+			"trainService": {
+				"code": "1",
+				"designation": "Alfa Pendular"
+			},
+			"trainOrigin": {
+				"code": "94-2006",
+				"designation": "Porto Campanhã"
+			},
+			"trainDestination": {
+				"code": "94-30007",
+				"designation": "Lisboa Santa Apolónia"
+			}
+		},
+		{
+			"trainNumber": 122,
+			"trainService": {
+				"code": "1",
+				"designation": "Alfa Pendular"
+			},
+			"trainOrigin": {
+				"code": "94-2006",
+				"designation": "Porto Campanhã"
+			},
+			"trainDestination": {
+				"code": "94-30007",
+				"designation": "Lisboa Santa Apolónia"
+			}
+		},
+		{
+			"trainNumber": 122,
+			"trainService": {
+				"code": "1",
+				"designation": "Alfa Pendular"
+			},
+			"trainOrigin": {
+				"code": "94-2006",
+				"designation": "Porto Campanhã"
+			},
+			"trainDestination": {
+				"code": "94-30007",
+				"designation": "Lisboa Santa Apolónia"
+			}
+		},
+		{
+			"trainNumber": 3300,
+			"trainService": {
+				"code": "4",
+				"designation": "Regional"
+			},
+			"trainOrigin": {
+				"code": "94-7005",
+				"designation": "Valença"
+			},
+			"trainDestination": {
+				"code": "94-6007",
+				"designation": "Nine"
+			}
+		},
+		{
+			"trainNumber": 3300,
+			"trainService": {
+				"code": "4",
+				"designation": "Regional"
+			},
+			"trainOrigin": {
+				"code": "94-7005",
+				"designation": "Valença"
+			},
+			"trainDestination": {
+				"code": "94-6007",
+				"designation": "Nine"
+			}
+		},
+		{
+			"trainNumber": 19520,
+			"trainService": {
+				"code": "45",
+				"designation": "Urbano de Lisboa"
+			},
+			"trainOrigin": {
+				"code": "94-69229",
+				"designation": "São Pedro do Estoril"
+			},
+			"trainDestination": {
+				"code": "94-69005",
+				"designation": "Cais do Sodré"
+			}
+		},
+		{
+			"trainNumber": 19520,
+			"trainService": {
+				"code": "45",
+				"designation": "Urbano de Lisboa"
+			},
+			"trainOrigin": {
+				"code": "94-69229",
+				"designation": "São Pedro do Estoril"
+			},
+			"trainDestination": {
+				"code": "94-69005",
+				"designation": "Cais do Sodré"
+			}
+		}
+	]
+}
