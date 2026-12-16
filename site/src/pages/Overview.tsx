@@ -81,7 +81,7 @@ function EmptyArchive({ live }: { live: boolean }) {
 		<div className="max-w-3xl py-16 md:py-24">
 			<h1 className="sign text-4xl md:text-6xl">A recolha começou. Os primeiros números chegam com o fim do primeiro dia completo.</h1>
 			<p className="mt-6 max-w-2xl text-lg text-ink-2">
-				A cada minuto, este site regista o atraso de todos os comboios da CP em circulação. Todas as madrugadas, o dia anterior junta-se ao
+				Este site regista, ao longo do dia, o atraso de todos os comboios da CP em circulação. Todas as madrugadas, o dia anterior junta-se ao
 				arquivo, e é então que se começa a ver quando, onde e em que comboios há mais atrasos.
 				{live && ' Enquanto isso, a faixa acima mostra o que se passa agora.'}
 			</p>

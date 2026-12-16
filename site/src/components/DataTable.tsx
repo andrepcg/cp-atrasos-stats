@@ -14,6 +14,8 @@ export interface Column<T> {
 	sort?: (row: T) => number | string | null;
 	/** direction of the first click; numbers usually start with the largest */
 	first?: 'asc' | 'desc';
+	/** what ascending and descending mean in the sort menu, when the size of the number says little (dates, times) */
+	order?: readonly [asc: string, desc: string];
 	/** a statistic: rows under MIN_SAMPLE go last whatever the direction */
 	ranked?: boolean;
 	/** smallest breakpoint that shows the column; below it, repeat the essentials in another cell */
@@ -84,8 +86,8 @@ export function DataTable<T>({
 					<select className="control w-0 min-w-0 grow" value={sort} onChange={(e) => change(e.target.value)}>
 						{sortable.flatMap((c) => {
 							const text = typeof rows[0] !== 'undefined' && typeof c.sort!(rows[0]) === 'string';
-							const up = { v: c.key, l: text ? 'A → Z' : 'menor primeiro' };
-							const down = { v: `-${c.key}`, l: text ? 'Z → A' : 'maior primeiro' };
+							const up = { v: c.key, l: c.order?.[0] ?? (text ? 'A → Z' : 'menor primeiro') };
+							const down = { v: `-${c.key}`, l: c.order?.[1] ?? (text ? 'Z → A' : 'maior primeiro') };
 							return (c.first === 'desc' ? [down, up] : [up, down]).map((o) => (
 								<option key={o.v} value={o.v}>
 									{c.title ?? c.label}: {o.l}

@@ -11,7 +11,8 @@ const COVERAGE = { ok: '', partial: 'Recolha incompleta', missing: 'Sem dados: n
 const bucketName = (b: Bucket) =>
 	b.from === b.to ? formatDateLong(b.from) : `Semana de ${formatDateShort(b.from)} a ${formatDateShort(b.to)}`;
 
-function hatch(color: string): { image: HTMLCanvasElement; repeat: 'repeat' } {
+/** Pattern fill for "no data" in canvas charts. */
+export function hatch(color: string): { image: HTMLCanvasElement; repeat: 'repeat' } {
 	const c = document.createElement('canvas');
 	c.width = c.height = 8;
 	const g = c.getContext('2d')!;

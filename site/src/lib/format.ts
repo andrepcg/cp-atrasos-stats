@@ -102,5 +102,6 @@ const STATUS: Record<string, string> = {
 	AT_STATION: 'Na estação',
 	COMPLETED: 'Terminado',
 	CANCELLED: 'Suprimido',
+	UNTRACKED: 'Sem tempo real',
 };
 export const formatStatus = (s: string) => STATUS[s] ?? 'Desconhecido';

@@ -90,7 +90,7 @@ function Footer() {
 					<p className="sign text-lg text-ink">Site não oficial</p>
 					<p>
 						Projeto independente, sem qualquer ligação à CP – Comboios de Portugal. Os atrasos são os que a CP comunica em tempo real,
-						registados minuto a minuto. Pode haver falhas e erros.
+						registados ao longo do dia. Pode haver falhas e erros.
 					</p>
 					{meta?.lastDate && <p>Dados até {formatDate(meta.lastDate)}.</p>}
 				</div>
@@ -137,7 +137,8 @@ export function Layout() {
 				<Outlet />
 			</main>
 			<Footer />
-			<ScrollRestoration />
+			{/* every full load has the key "default", which would restore another page's position */}
+			<ScrollRestoration getKey={(l) => (l.key === 'default' ? l.pathname : l.key)} />
 		</div>
 	);
 }

@@ -8,11 +8,21 @@ const STEPS = [1, 3, 5, 10, 15, 30, 60, 120] as const;
 const name = (m: number) => (m < 60 ? `${m} min` : m === 60 ? '1 hora' : `${m / 60} horas`);
 
 /** The distribution as "at least N minutes": no uneven bins to misread. */
-export function Chances({ hist, measured }: { hist: readonly number[]; measured: number }) {
+export function Chances({
+	hist,
+	measured,
+	title = 'Quantos chegam atrasados pelo menos…',
+	note = `Contado na chegada ao destino, em ${formatInt(measured)} viagens medidas.`,
+}: {
+	hist: readonly number[];
+	measured: number;
+	title?: string;
+	note?: string;
+}) {
 	return (
 		<Figure
-			title="Quantos chegam atrasados pelo menos…"
-			note={`Contado na chegada ao destino, em ${formatInt(measured)} viagens medidas. O azul ainda conta como «a horas».`}
+			title={title}
+			note={`${note} O azul ainda conta como «a horas».`}
 		>
 			<table className="w-full">
 				<caption className="sr-only">Percentagem de comboios por atraso mínimo</caption>

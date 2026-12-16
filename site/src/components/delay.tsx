@@ -1,7 +1,7 @@
 /** The delay scale as components. Colour never stands alone: there is always text beside it. */
 import { MIN_SAMPLE } from '@cp/shared';
 import { classCounts, DELAY_CLASSES, delayClass, HEAT_LABELS, type DelayClass } from '../lib/delay.ts';
-import { formatDelay, formatInt, formatPct, ratio } from '../lib/format.ts';
+import { formatDelay, formatInt, formatPct, formatStatus, ratio } from '../lib/format.ts';
 
 export const DELAY_BG = ['bg-delay-0', 'bg-delay-1', 'bg-delay-2', 'bg-delay-3', 'bg-delay-4'] as const;
 
@@ -21,13 +21,23 @@ export function DelayValue({ seconds, className = '' }: { seconds: number | null
 	);
 }
 
-/** Final state of a run: the delay, or "Suprimido". */
+/**
+ * Final state of a run: the delay, "Suprimido", or why there is none. UNTRACKED trains were scheduled
+ * but never had real-time data; any other run without a delay was followed, but its arrival was not.
+ */
 export function RunResult({ status, delay }: { status: string; delay: number | null }) {
-	if (status !== 'CANCELLED') return <DelayValue seconds={delay} />;
+	if (status === 'CANCELLED')
+		return (
+			<span className="inline-flex items-center gap-2 font-semibold">
+				<span aria-hidden data-swatch className="hatch-cancel size-3 shrink-0 rounded-[2px]" />
+				{formatStatus(status)}
+			</span>
+		);
+	if (delay !== null) return <DelayValue seconds={delay} />;
 	return (
-		<span className="inline-flex items-center gap-2 font-semibold">
-			<span aria-hidden data-swatch className="hatch-cancel size-3 rounded-[2px]" />
-			Suprimido
+		<span className="inline-flex items-center gap-2 text-ink-2">
+			<span aria-hidden className="size-3 shrink-0 rounded-[2px] border border-dashed border-control" />
+			{status === 'UNTRACKED' ? formatStatus(status) : 'Chegada não registada'}
 		</span>
 	);
 }
