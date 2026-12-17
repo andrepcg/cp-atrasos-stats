@@ -4,6 +4,9 @@ on:
   schedule:
     # The service day ends at 04:00 Lisbon, which is 03:00 or 04:00 UTC.
     - cron: '23 5 * * *'
+    # Backups: GitHub sometimes skips scheduled runs. They stop at "check" once the day is archived.
+    - cron: '23 8 * * *'
+    - cron: '23 12 * * *'
   workflow_dispatch:
     inputs:
       date:
@@ -18,7 +21,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A scheduled run whose day is already in data/ does nothing. Manual runs always go ahead, and so
+  # does a run that cannot tell.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        run: |
+          day=$(TZ=Europe/Lisbon date -d '28 hours ago' +%F)
+          if [[ "$EVENT" == schedule ]] &&
+             gh api "repos/$REPO/contents/data/trips/${day:0:4}/$day.csv?ref=main" --jq .sha >/dev/null 2>&1; then
+            echo "$day is already archived"
+            echo run=false >> "$GITHUB_OUTPUT"
+          else
+            echo run=true >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+
   export:
+    needs: check
+    if: ${{ needs.check.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -123,8 +153,8 @@ jobs:
 
   # Ends the run red, so that GitHub emails the owner, after everything else has been published.
   verdict:
-    needs: export
-    if: ${{ !cancelled() }}
+    needs: [check, export]
+    if: ${{ !cancelled() && needs.check.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

@@ -54,7 +54,9 @@ defina um `EXPORT_TOKEN`. Esse ficheiro nunca deve entrar no git.
 ## Publicação
 
 - `ci.yml` verifica cada alteração; `deploy.yml` publica o `main`; `daily.yml` exporta os dados
-  todas as manhãs, grava-os em `data/` e volta a publicar o site.
+  todas as manhãs, grava-os em `data/` e volta a publicar o site. Corre às 05:23, 08:23 e 12:23
+  UTC, porque o GitHub às vezes salta execuções agendadas; as duas últimas não fazem nada se o dia
+  já estiver arquivado.
 - Se a recolha falhar ou um dia vier incompleto, `daily.yml` termina com erro depois de publicar
   o que houver.
 - Segredos do repositório: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` e `EXPORT_TOKEN` (o
