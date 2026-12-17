@@ -9,8 +9,9 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+# Small files that change with every daily export: always ask, an unchanged file costs a 304.
 /agg/*
-  Cache-Control: public, max-age=600, stale-while-revalidate=3600
+  Cache-Control: public, no-cache
 
 /theme.js
   Cache-Control: public, max-age=3600
