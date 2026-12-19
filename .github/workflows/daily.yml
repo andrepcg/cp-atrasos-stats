@@ -3,10 +3,10 @@ name: Daily export
 on:
   schedule:
     # The service day ends at 04:00 Lisbon, which is 03:00 or 04:00 UTC.
-    - cron: '23 5 * * *'
+    - cron: '23 4 * * *'
     # Backups: GitHub sometimes skips scheduled runs. They stop at "check" once the day is archived.
-    - cron: '23 8 * * *'
-    - cron: '23 12 * * *'
+    - cron: '23 5 * * *'
+    - cron: '23 7 * * *'
   workflow_dispatch:
     inputs:
       date:
