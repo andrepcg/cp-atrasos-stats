@@ -1,6 +1,9 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
+import { SITE_URL, buildSitemap } from './src/lib/sitemap.ts';
 
 /** Preloads the one font file every page needs, so text does not reflow when it arrives. */
 function preloadFont(): Plugin {
@@ -24,8 +27,33 @@ function preloadFont(): Plugin {
 	};
 }
 
+/** Writes sitemap.xml from the agg/ files that the pipeline put in public/ before the build. */
+function sitemap(): Plugin {
+	let publicDir = '';
+	const read = (file: string) => {
+		try {
+			return JSON.parse(readFileSync(join(publicDir, 'agg', file), 'utf8'));
+		} catch {
+			return null;
+		}
+	};
+	return {
+		name: 'sitemap',
+		apply: 'build',
+		configResolved(config) {
+			publicDir = config.publicDir;
+		},
+		generateBundle() {
+			const meta = read('meta.json');
+			if (!meta) this.warn('no agg/meta.json, the sitemap lists the fixed pages only');
+			const source = buildSitemap(process.env.SITE_URL || SITE_URL, meta, read('trains/index.json'), read('stations/index.json'));
+			this.emitFile({ type: 'asset', fileName: 'sitemap.xml', source });
+		},
+	};
+}
+
 export default defineConfig({
-	plugins: [react(), tailwindcss(), preloadFont()],
+	plugins: [react(), tailwindcss(), preloadFont(), sitemap()],
 	// the CSP has no data: sources, so nothing may be inlined
 	build: { assetsInlineLimit: 0, target: 'es2023' },
 	server: {
