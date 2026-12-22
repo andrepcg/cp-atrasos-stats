@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clockDelay, cpClient, fetchKeys, parseKeys, parseStations, parseTimetable, parseTrains, sameKeys, serviceOf } from '../src/cp.ts';
+import { clockDelay, cpClient, fetchKeys, parseKeys, parseStations, parseTimetable, parseTrains, sameKeys, serviceOf, parseBoard } from '../src/cp.ts';
 import { UpstreamError } from '../src/http.ts';
 import real from './fixtures.json' with { type: 'json' };
 
@@ -100,6 +100,27 @@ describe('CP client', () => {
 		expect(ok.client.quota).toBe(17);
 		const e = await replying(() => new Response('', { status: 429, headers })).client.timetable(120, '2026-12-16').catch((e: unknown) => e);
 		expect(e).toMatchObject({ status: 429, retryAfter: 2, refused: true });
+	});
+
+	it('reads the trains of a board', () => {
+		const e = { trainNumber: 1, departureTime: '12:00', delay: 3 };
+		expect(parseBoard({ stationStops: [
+			e,
+			{ ...e, trainNumber: 2, departureTime: undefined, arrivalTime: '00:20', delay: -1 },
+			{ ...e, trainNumber: 3, delay: undefined },
+			{ ...e, trainNumber: 4, delay: -1, supression: { code: 'CANCELLED', designation: 'Suprimido' } },
+			{ ...e, trainNumber: '5' },
+			{ ...e, trainNumber: 6, departureTime: 'soon' },
+			{ ...e, trainNumber: 7, delay: 1e9 },
+			null,
+		] })).toEqual([
+			{ trainNumber: 1, delay: 180, cancelled: false, smallHours: false },
+			{ trainNumber: 2, delay: -60, cancelled: false, smallHours: true },
+			{ trainNumber: 3, delay: null, cancelled: false, smallHours: false },
+			{ trainNumber: 4, delay: null, cancelled: true, smallHours: false },
+			{ trainNumber: 7, delay: null, cancelled: false, smallHours: false },
+		]);
+		for (const bad of [null, [], {}, { stationStops: 'x' }]) expect(parseBoard(bad)).toBeNull();
 	});
 
 	it('does not take an empty list for an answer', async () => {

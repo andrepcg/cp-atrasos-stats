@@ -1,5 +1,6 @@
 /** Whole ticks against the stub: what ends up in D1, and how the upstreams are treated. */
 import { beforeEach, describe, expect, it } from 'vitest';
+import { BOARDS } from '../src/boards.ts';
 import { healthOf, readMemory } from '../src/memory.ts';
 import { clockAt } from '../src/rules.ts';
 import { tick } from '../src/tick.ts';
@@ -346,11 +347,10 @@ describe('the two sides are independent', () => {
 		cp.add(1, DAY, '10:00', [1, 2, 30]);
 		await until('11:15');
 		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 1800, max_delay: 1800 });
-		expect(rows('SELECT * FROM network_minute')).toEqual([]);
 		expect(cp.calls.live).toBeLessThan(14);
-		expect(stateOf('today')).toBeUndefined();
-		// not ok because of the live feed: the CP fields are all good
-		expect(health()).toMatchObject({ ok: false, consecutiveFailures: 0, lastSuccess: '2026-12-16T11:14:00.000Z' });
+		// the station boards took over
+		expect(rows('SELECT max(running) AS r, max(max_delay) AS d FROM network_minute')).toEqual([{ r: 1, d: 120 }]); // the 30 min only come with the arrival
+		expect(health()).toMatchObject({ ok: true, liveFallback: true, consecutiveFailures: 0, lastSuccess: '2026-12-16T11:14:00.000Z' });
 	});
 
 	it('the live feed carries on without CP', async () => {
@@ -371,6 +371,7 @@ describe('the two sides are independent', () => {
 		await until('05:00');
 		expect(rows('SELECT count(*) AS n FROM network_minute')).toEqual([{ n: 59 }]); // from 04:01 on
 		cp.fail.live = 500;
+		cp.fail.boards = 500;
 		await until('05:30');
 		expect(rows('SELECT max(ts) AS ts FROM network_minute')).toEqual([{ ts: '2026-12-16T05:12:00.000Z' }]); // read at 04:51
 	});
@@ -398,10 +399,12 @@ describe('the two sides are independent', () => {
 			await until('09:55');
 			expect(health().ok).toBe(true);
 			const calls = cp.calls.live;
+			cp.fail.boards = 500;
 			await emptyUntil('10:40');
 			expect(cp.calls.live - calls).toBeLessThanOrEqual(5); // still every 10 min
 			expect(memory().liveDown).toBe(true);
 			expect(JSON.parse(stateOf('today')!)).toMatchObject({ running: null, delayed5: null });
+			expect(memory().consecutiveFailures).toBe(0); // boards that fail do not stop the timetables
 			// a row a minute all the same: the collector was at work
 			expect(rows("SELECT count(*) AS n, count(running) AS known, count(delayed_5m) AS late FROM network_minute WHERE ts >= '2026-12-16T10:15' AND ts < '2026-12-16T10:40'")).toEqual([{ n: 25, known: 0, late: 0 }]);
 			await emptyUntil('12:30');
@@ -484,6 +487,74 @@ describe('trouble at CP does not turn into wrong data', () => {
 		expect(off.date).not.toBe(DAY);
 		await until('11:00');
 		expect(trip(1)).toMatchObject({ status: 'COMPLETED', delay: 120 });
+	});
+});
+
+describe('station boards in place of comboios.live', () => {
+	const empty = (async (url: string, init: RequestInit) => (url.includes('/api/vehicles') ? Response.json({ vehicles: [] }) : cp.fetch(url, init))) as typeof fetch;
+	/** trains with real-time data that are really on their way */
+	const running = (date: string, at: number) =>
+		[...cp.day(date).values()].filter((r) => r.kind === 'tracked' && at >= r.start && at < r.end + Math.max(0, r.stops.at(-1)!.delay)).length;
+
+	it('show the trains that run, all day long, and leave the trips as they really were', async () => {
+		cp = new StubUpstream(300);
+		const results = [];
+		const off: number[] = [];
+		while (now < ms('12:00', '2026-12-17')) {
+			results.push(await run(empty));
+			const minute = (now - ms('00:00')) / 60_000;
+			// from the end of the first round on, once the timetables are known
+			if (minute % 30 || minute < 420 || minute > 1430) continue;
+			const today = JSON.parse(stateOf('today')!) as { running: number };
+			off.push(Math.abs(today.running - running(DAY, minute)));
+		}
+		expect(off).toHaveLength(34);
+		expect(Math.max(...off)).toBeLessThanOrEqual(4); // what came and went in the last 10 min
+		expect(health()).toMatchObject({ ok: true, liveFallback: true });
+		expect(Math.max(...results.map((r) => r.cpCalls))).toBeLessThanOrEqual(12);
+		expect(Math.max(...results.map((r) => r.d1.queries))).toBeLessThan(25);
+		expect(rows("SELECT count(*) AS n, count(running) AS known FROM network_minute WHERE ts >= '2026-12-16T07:00' AND ts < '2026-12-17T01:00'")).toEqual([{ n: 1080, known: 1080 }]);
+		for (const real of cp.day(DAY).values()) {
+			const { status, arrival } = cp.truth(real);
+			const r = trip(real.info.trainNumber);
+			expect([real.info.trainNumber, r.status, r.stops.at(-1)!.arrDelay]).toEqual([real.info.trainNumber, status, arrival]);
+		}
+	}, 60_000);
+
+	it('are not read while comboios.live works, nor once it is back', async () => {
+		for (let n = 1; n <= 6; n++) cp.add(n, DAY, '10:00', Array(20).fill(2));
+		await until('10:30');
+		expect(cp.calls.boards).toBe(0);
+		while (now < ms('11:00')) await run(empty);
+		const { boards } = cp.calls;
+		expect(boards).toBeGreaterThanOrEqual(BOARDS.length);
+		expect(boards).toBeLessThanOrEqual(3 * BOARDS.length);
+		expect(JSON.parse(stateOf('today')!)).toMatchObject({ running: 6, delayed5: 0, medianDelay: 120, worst: [{ delay: 120, serviceName: 'Regional', originName: 'Estação 1' }, {}, {}, {}, {}, {}] });
+		await until('11:11');
+		const { boards: last } = cp.calls;
+		await until('12:00');
+		expect(cp.calls.boards).toBe(last);
+		expect(health()).toMatchObject({ ok: true, liveFallback: false });
+	});
+
+	it('take over from a feed that only answers with errors, and stop with the other calls when CP refuses', async () => {
+		for (let n = 1; n <= 6; n++) cp.add(n, DAY, '10:00', Array(20).fill(7));
+		await until('10:30');
+		cp.fail.live = 503;
+		await until('11:00');
+		expect(JSON.parse(stateOf('today')!)).toMatchObject({ running: 6, delayed5: 6 });
+		cp.fail.boards = 429;
+		const { boards } = cp.calls;
+		await until('11:14');
+		expect(cp.calls.boards - boards).toBeLessThanOrEqual(3);
+		expect(memory().cpRetry).toBeGreaterThan(0);
+	});
+
+	it('without a single delay while trains run are as good as an empty feed', async () => {
+		for (let n = 1; n <= 6; n++) cp.add(n, DAY, '10:00', Array(20).fill(0), 'untracked');
+		await until('09:00');
+		while (now < ms('11:00')) await run(empty);
+		expect(JSON.parse(stateOf('today')!)).toMatchObject({ running: null });
 	});
 });
 

@@ -1,12 +1,14 @@
 /**
  * One collector tick. The live feed and CP are separate: each commits its own results, and neither
- * stops the other. A tick that fetches CP's train list (700 KB of JSON) does nothing else.
+ * stops the other. While comboios.live is down, CP's station boards take the place of the live feed.
+ * A tick that fetches CP's train list (700 KB of JSON) does nothing else.
  */
 import { addDays, parseHm, type TodayResponse } from '@cp/shared';
+import { addBoard, BOARD_COST, BOARDS, BOARDS_PER_TICK, boardVehicles, currentRound, isComplete, isUsable, type OpenRun, type Round } from './boards.ts';
 import { cpClient, fetchKeys, sameKeys, type CpClient, type Keys, type Timetable, type TimetableAnswer } from './cp.ts';
 import { UpstreamError } from './http.ts';
-import { fetchVehicles, FRESH_MIN, isDown, LIVE_EVERY_MIN, summarise, type DayCount, type Snapshot } from './live.ts';
-import { readMemory, safeParse, type Memory } from './memory.ts';
+import { fetchVehicles, FRESH_MIN, isDown, LIVE_EVERY_MIN, summarise, type DayCount, type Snapshot, type Vehicle } from './live.ts';
+import { onFallback, readMemory, safeParse, type Memory } from './memory.ts';
 import { applyRead, backoff, CALLS_PER_TICK, clockAt, expired, planRun, plausibleDates, postpone, settledSignature, unfinished, watched, type Clock, type NewRun, type Run } from './rules.ts';
 import {
 	addToRoster,
@@ -15,6 +17,7 @@ import {
 	insertTrips,
 	postponeTrips,
 	readDue,
+	readOpenRuns,
 	readRoster,
 	readState,
 	updateFromLive,
@@ -91,6 +94,8 @@ class Tick {
 	private memory!: Memory;
 	private keys: Keys | null = null;
 	private snapshot: Snapshot | null = null;
+	private today: TodayResponse | null = null;
+	private round: Round | null = null;
 	private readonly result: TickResult = {
 		outcome: 'ok',
 		kind: 'trains',
@@ -118,17 +123,20 @@ class Tick {
 	async run(): Promise<TickResult> {
 		const { clock, result } = this;
 		if (!(await claimTick(this.db, clock.iso, this.meter))) return { ...result, outcome: 'duplicate' };
-		const state = await readState(this.db, ['memory', 'keys', 'live', 'today'], this.meter);
+		const state = await readState(this.db, ['memory', 'keys', 'live', 'today', 'boards'], this.meter);
 		const memory = (this.memory = readMemory(state.memory));
 		this.keys = safeParse<Keys>(state.keys);
 		this.snapshot = safeParse<Snapshot>(state.live);
+		const today = safeParse<TodayResponse>(state.today);
+		this.today = Array.isArray(today?.series) ? today : null;
+		this.round = safeParse<Round>(state.boards);
 
 		const isDue = (day: string, retry: number) => day !== clock.day && clock.tick >= retry;
 		if (clock.tick < memory.cpRetry) result.kind = 'waiting';
 		else if (isDue(memory.listDay, memory.listRetry)) result.kind = 'list';
 		else if (isDue(memory.stationsDay, memory.stationsRetry)) result.kind = 'stations';
 
-		if (result.kind !== 'list') await this.live(safeParse<TodayResponse>(state.today));
+		if (result.kind !== 'list') await this.live();
 		const statements = result.kind === 'waiting' ? [] : await this.cp();
 		const fresh = this.freshSnapshot();
 		// One row per minute although the feed is read less often: "how it was, as known then".
@@ -157,13 +165,14 @@ class Tick {
 		return e;
 	}
 
-	private freshSnapshot(): Snapshot | null {
-		return this.snapshot && this.clock.tick - this.snapshot.tick <= FRESH_MIN ? this.snapshot : null;
+	/** Null when it is too old, or will be in `ahead` minutes. */
+	private freshSnapshot(ahead = 0): Snapshot | null {
+		return this.snapshot && this.clock.tick + ahead - this.snapshot.tick <= FRESH_MIN ? this.snapshot : null;
 	}
 
 	// ------------------------------------------------------------ live feed
 
-	private async live(today: TodayResponse | null): Promise<void> {
+	private async live(): Promise<void> {
 		const { db, clock, memory } = this;
 		if (clock.tick < memory.liveRetry) return;
 		try {
@@ -175,9 +184,9 @@ class Tick {
 			]);
 			const counts = results[2]!.results as DayCount[];
 			const down = isDown(vehicles, counts, memory.liveDown);
-			const summary = summarise(down ? null : vehicles, counts, Array.isArray(today?.series) ? today : null, clock);
-			await this.commit([writeState(db, { live: JSON.stringify(summary.snapshot), today: JSON.stringify(summary.today) }, clock.iso)]);
-			this.snapshot = summary.snapshot;
+			// what was known a moment ago, from the station boards or from this feed, is better than nothing
+			const usable = this.freshSnapshot(LIVE_EVERY_MIN)?.stats.running ?? null;
+			if (!down || usable === null) await this.summarise(down ? null : vehicles, counts);
 			memory.liveDown = down;
 			memory.liveFails = 0;
 			memory.liveRetry = clock.tick + LIVE_EVERY_MIN;
@@ -185,11 +194,63 @@ class Tick {
 			// not a read: a train missing from it may well have run
 			if (down) return void this.failed(new UpstreamError('live feed', 'empty while trains are running'));
 			memory.liveSuccess = clock.iso;
-			memory.liveReads = [...memory.liveReads.filter((t) => t > clock.tick - KEEP_LIVE_READS_MIN), clock.tick];
+			this.liveRead(clock.tick);
 		} catch (e) {
 			const { retryAfter, refused } = this.failed(e);
 			memory.liveRetry = clock.tick + Math.max(retryAfter, backoff(refused ? 10 : 2, memory.liveFails++, 60));
 		}
+	}
+
+	/** Notes that any train with real-time data that was under way at `tick` has been seen. */
+	private liveRead(tick: number): void {
+		this.memory.liveReads = [...this.memory.liveReads.filter((t) => t > this.clock.tick - KEEP_LIVE_READS_MIN), tick];
+	}
+
+	private async summarise(vehicles: readonly Vehicle[] | null, counts: readonly DayCount[]): Promise<void> {
+		const { snapshot, today } = summarise(vehicles, counts, this.today, this.clock);
+		await this.commit([writeState(this.db, { live: JSON.stringify(snapshot), today: JSON.stringify(today) }, this.clock.iso)]);
+		this.snapshot = snapshot;
+		this.today = today;
+	}
+
+	/**
+	 * Goes on with the round over the station boards, while they are needed. Returns how many were
+	 * asked for. A board that fails is left out; only a refusal concerns the other CP calls.
+	 */
+	private async boards(): Promise<number> {
+		const { db, clock, memory } = this;
+		if (!onFallback(memory)) return 0;
+		let round = currentRound(this.round, clock);
+		if (!round) return 0;
+		const { date } = round;
+		const stations = BOARDS.slice(round.next, round.next + BOARDS_PER_TICK);
+		for (const station of stations) {
+			this.result.cpCalls++;
+			const entries = await this.withKeys((cp) => cp.board(station, date)).catch((e) => {
+				if (this.failed(e).refused) throw e;
+				return null;
+			});
+			round = addBoard(round, entries, date !== clock.day);
+		}
+		await this.commit([writeState(db, { boards: JSON.stringify(round) }, clock.iso)]);
+		if (isComplete(round) && isUsable(round)) {
+			const [runs] = await this.commit([readOpenRuns(db, clock.day, clock.tick)]);
+			const open = runs!.results as OpenRun[];
+			// like the live feed, the boards have reliable dates: what they say is stored with the trips
+			const [, day] = await this.commit([updateFromLive(db, boardVehicles(open, round, round.start), clock.iso), countDay(db, clock.day, clock.tick)]);
+			const counts = day!.results as DayCount[];
+			const vehicles = boardVehicles(open, round, clock.tick);
+			const running = vehicles.filter((v) => v.delay !== null);
+			// CP without any delays while trains run is no better than an empty feed
+			if (!isDown(running, counts, false)) {
+				await this.summarise(vehicles, counts);
+				memory.liveSuccess = clock.iso;
+				// dated to its start: trains that departed since may not have been on their board yet
+				if (!round.missed) this.liveRead(round.start);
+				this.result.live = running.length;
+			}
+		}
+		return stations.length;
 	}
 
 	// ------------------------------------------------------------ CP
@@ -209,7 +270,7 @@ class Tick {
 			if (!this.keys) throw new UpstreamError('CP config', 'no keys yet');
 			if (result.kind === 'list') statements.push(...(await this.list()));
 			else if (result.kind === 'stations') statements.push(await this.stations());
-			else await this.trains(statements);
+			else await this.trains(statements, CALLS_PER_TICK - BOARD_COST * (await this.boards()));
 			memory.lastSuccess = clock.iso;
 			memory.consecutiveFailures = 0;
 		} catch (e) {
@@ -279,10 +340,9 @@ class Tick {
 	}
 
 	/** Timetable calls: final reads of arrived trains, then the schedules of trains not asked about today. */
-	private async trains(statements: D1PreparedStatement[]): Promise<void> {
+	private async trains(statements: D1PreparedStatement[], budget: number): Promise<void> {
 		const { db, clock, memory, result } = this;
 		if (!memory.listSuccess) throw new UpstreamError('CP trains', 'no list yet');
-		const budget = CALLS_PER_TICK;
 		const liveTrains = this.freshSnapshot()?.trains ?? {};
 		const date = clock.smallHours ?? clock.day;
 

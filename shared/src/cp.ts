@@ -70,6 +70,25 @@ export interface CpTimetableStop {
 	supression?: CpEntity | null;
 }
 
+/**
+ * GET {travelApiUrl}/stations/{code}/timetable/{YYYY-MM-DD}: every train that passes on that calendar
+ * date. Its delays do respect the date (observed 2026-12-22).
+ */
+export interface CpBoard {
+	stationStops: CpBoardStop[];
+}
+
+export interface CpBoardStop {
+	trainNumber: number;
+	/** scheduled "HH:MM" */
+	arrivalTime?: string | null;
+	departureTime?: string | null;
+	/** MINUTES, of the train as it is now; absent = no real-time data */
+	delay?: number | null;
+	/** the train does not stop here, or does not run at all */
+	supression?: CpEntity | null;
+}
+
 /** GET https://comboios.live/api/vehicles: trains that are running or recently cancelled. */
 export interface LiveVehicle {
 	agencyId?: string;

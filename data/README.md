@@ -82,6 +82,9 @@ O dia do ficheiro é o dia de serviço, das 04:00 às 04:00 do dia seguinte (hor
 - Origem: o horário e os atrasos por paragem vêm da API pública usada pelo site da CP, lida uma
   vez por comboio pouco depois da chegada. O estado da rede, as supressões e a ocupação vêm do
   [comboios.live](https://comboios.live).
+- Quando o comboios.live falha, o estado da rede e as supressões vêm dos quadros de partidas e
+  chegadas de 18 estações da CP, lidos de 10 em 10 minutos. Os atrasos ficam então ao minuto e
+  faltam a ocupação e as unidades.
 - A recolha pode falhar, e a CP não permite consultar dias passados: o que se perde não volta.
   Um dia com poucos registos em `network` é um dia mal observado, não um dia sem atrasos.
 - O comboios.live não indicou comboios entre 2026-12-19 18:16 e 2026-12-21 19:36 UTC, nem a

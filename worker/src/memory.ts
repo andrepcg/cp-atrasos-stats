@@ -24,14 +24,14 @@ export interface Memory {
 	/** the roster had nothing left to ask for this date: do not scan it again before this tick */
 	rosterIdle: number;
 	rosterDate: string;
-	// live feed
+	// live feed: comboios.live, or CP's station boards while it is down
 	liveSuccess: string | null;
 	liveFails: number;
 	/** the feed was empty while trains were running, and has shown none since */
 	liveDown: boolean;
 	/** no live call before this tick */
 	liveRetry: number;
-	/** ticks of the successful reads of the last day or so */
+	/** ticks of the successful reads of comboios.live, and of all station boards, in the last day or so */
 	liveReads: number[];
 }
 
@@ -67,6 +67,11 @@ export function safeParse<T>(json: string | undefined): T | null {
 	}
 }
 
+/** One failure is a hiccup. */
+const FALLBACK_FAILS = 2;
+/** comboios.live is down: time to read CP's station boards instead. */
+export const onFallback = (m: Pick<Memory, 'liveDown' | 'liveFails'>) => m.liveDown || m.liveFails >= FALLBACK_FAILS;
+
 export const readMemory = (json: string | undefined): Memory => ({ ...EMPTY, ...safeParse<Memory>(json) });
 
 const CP_OK_MS = 10 * 60_000;
@@ -89,5 +94,6 @@ export function healthOf(memory: string | undefined, now: number): HealthRespons
 		consecutiveFailures: m.consecutiveFailures,
 		lastUpstreamStatus: m.lastUpstreamStatus,
 		lastLiveSuccess: m.liveSuccess,
+		liveFallback: onFallback(m),
 	};
 }

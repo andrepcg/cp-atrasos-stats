@@ -42,8 +42,10 @@ export interface HealthResponse {
 	consecutiveFailures: number;
 	/** HTTP status of the last failing CP call, null when it was not an HTTP failure */
 	lastUpstreamStatus: number | null;
-	/** last time the live feed had usable data */
+	/** last time it was known which trains are running */
 	lastLiveSuccess: string | null;
+	/** comboios.live is down, and CP's station boards take its place */
+	liveFallback: boolean;
 }
 
 /**

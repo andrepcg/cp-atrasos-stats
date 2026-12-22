@@ -4,13 +4,14 @@
  *   node test/stub-cp.ts [port=8790]
  * Then run the Worker with STUB_URL=http://127.0.0.1:8790.
  *
- *   POST /__stub {"now": <epoch ms> | null, "fail": {"cp"|"config"|"live": <HTTP status> | "garbage" | null}, "rotate": true}
+ *   POST /__stub {"now": <epoch ms> | null, "fail": {"cp"|"config"|"live"|"boards": <HTTP status> | "garbage" | null}, "rotate": true}
  * moves the simulated clock (null = real time), injects faults and replaces the published keys.
  */
 import { createServer } from 'node:http';
-import { addDays, formatHm, lisbonTime, parseHm, weekday, type CpStaticTrain, type CpTimetable, type LiveVehicle } from '@cp/shared';
+import { addDays, formatHm, lisbonTime, parseHm, weekday, type CpBoard, type CpStaticTrain, type CpTimetable, type LiveVehicle } from '@cp/shared';
+import { BOARDS } from '../src/boards.ts';
 
-type Part = 'cp' | 'config' | 'live';
+type Part = 'cp' | 'config' | 'live' | 'boards';
 type Fault = number | 'garbage' | null;
 
 export interface SimRun {
@@ -55,7 +56,7 @@ export class StubUpstream {
 	fail: Partial<Record<Part, Fault>> = {};
 	/** x-ratelimit-remaining */
 	quota = 1500;
-	calls = { config: 0, trains: 0, stations: 0, timetable: 0, live: 0, refused: 0 };
+	calls = { config: 0, trains: 0, stations: 0, timetable: 0, boards: 0, live: 0, refused: 0 };
 	/** asked train numbers, newest last */
 	asked: number[] = [];
 	private keyVersion = 1;
@@ -173,6 +174,26 @@ export class StubUpstream {
 		return [200, body];
 	}
 
+	/** Every train passes one of the stations with a board, at its second stop. */
+	private board(station: string, date: string): CpBoard {
+		const out: CpBoard['stationStops'] = [];
+		for (const day of [addDays(date, -1), date]) {
+			for (const run of this.day(day).values()) {
+				const { arr, dep } = run.stops[1]!;
+				const at = (dep ?? arr)!;
+				if (BOARDS[run.info.trainNumber % BOARDS.length] !== station || addDays(day, Math.floor(at / 1440)) !== date) continue;
+				const live = run.kind === 'tracked' && elapsed(day, this.at()) >= run.start;
+				out.push({
+					trainNumber: run.info.trainNumber,
+					departureTime: formatHm(at),
+					...(live && { delay: this.progress(run).delay }),
+					...(run.kind === 'cancelled' && { delay: -1, supression: { code: 'CANCELLED', designation: 'Suprimido' } }),
+				});
+			}
+		}
+		return { stationStops: out };
+	}
+
 	private vehicles(): (LiveVehicle & { timestamp: number })[] {
 		const now = this.at();
 		const today = lisbonTime(now).date;
@@ -205,11 +226,12 @@ export class StubUpstream {
 
 	answer(path: string, headers: Record<string, string | undefined>): { status: number; body: string } {
 		const json = (status: number, body: unknown) => ({ status, body: JSON.stringify(body) });
-		const part: Part = path === '/fe-config.json' ? 'config' : path === '/api/vehicles' ? 'live' : 'cp';
-		const fault = this.fail[part];
+		const part: Part = path === '/fe-config.json' ? 'config' : path === '/api/vehicles' ? 'live' : /\/stations\/./.test(path) ? 'boards' : 'cp';
+		const fault = this.fail[part] ?? (part === 'boards' ? this.fail.cp : null);
 		const count = (k: keyof StubUpstream['calls']) => void this.calls[k]++;
 		const prefix = '/cp/services/travel-api';
 		const route = path.slice(prefix.length);
+		const bt = /^\/stations\/([\d-]+)\/timetable\/(\d{4}-\d{2}-\d{2})$/.exec(route);
 		const tt = /^\/trains\/(\d+)\/timetable\/(\d{4}-\d{2}-\d{2})$/.exec(route);
 		count(part === 'cp' ? (tt ? 'timetable' : route === '/trains' ? 'trains' : 'stations') : part);
 		if (fault === 'garbage') return { status: 200, body: '<html>maintenance' };
@@ -226,6 +248,7 @@ export class StubUpstream {
 			this.asked.push(Number(tt[1]));
 			return json(...this.timetable(Number(tt[1]), tt[2]!));
 		}
+		if (bt) return json(200, this.board(bt[1]!, bt[2]!));
 		if (route === '/trains') {
 			this.day('2026-12-14'); // a Monday: every simulated train
 			return json(200, [...this.timetables.values()].flatMap((d) => Array.from(d.values(), (r) => r.info)));

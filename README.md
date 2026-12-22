@@ -14,6 +14,7 @@ affiliated with CP. Column names are in English; see [`data/README.md`](data/REA
 ```mermaid
 flowchart LR
     CP[API pública do site da CP] -->|horário e atraso por paragem| W[Cloudflare Worker]
+    CP -.->|quadros de 18 estações, se o comboios.live falhar| W
     L[comboios.live] -->|comboios em circulação, supressões| W
     W --> D1[(D1, últimos dias)]
     D1 -->|exportação diária| G[data/ neste repositório]

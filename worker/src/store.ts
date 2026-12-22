@@ -1,5 +1,6 @@
 /** Every SQL statement of the Worker. Values only ever travel as bound parameters. */
 import { RUNNING_STATUSES, UNTRACKED, type NetworkMinute, type StationRecord, type StopRecord } from '@cp/shared';
+import type { OpenRun } from './boards.ts';
 import type { ListedTrain, Service } from './cp.ts';
 import type { Vehicle } from './live.ts';
 import type { NewRun, Run } from './rules.ts';
@@ -9,7 +10,7 @@ export type Meter = (meta: D1Meta) => void;
 
 // ---------------------------------------------------------------- state
 
-export type StateKey = 'memory' | 'keys' | 'live' | 'today';
+export type StateKey = 'memory' | 'keys' | 'live' | 'today' | 'boards';
 
 /** False when this tick, or a later one, already ran: cron delivers at least once and not always in order. */
 export async function claimTick(db: D1Database, iso: string, meter?: Meter): Promise<boolean> {
@@ -313,6 +314,17 @@ export function countDay(db: D1Database, date: string, tick: number): D1Prepared
 				sum(status = 'CANCELLED') AS cancelled, sum(status = 'NOT_STARTED' AND dep_at > ?2) AS notStarted,
 				sum(status <> 'CANCELLED' AND dep_at <= ?2 AND arr_at > ?2) AS underway
 			FROM trips WHERE run_date = ?1 GROUP BY service_code, service_name`,
+		)
+		.bind(date, tick);
+}
+
+/** OpenRun[] of the service day `date`, and of the small hours after it */
+export function readOpenRuns(db: D1Database, date: string, tick: number): D1PreparedStatement {
+	return db
+		.prepare(
+			`SELECT train_number AS trainNumber, run_date AS runDate, service_code AS serviceCode, service_name AS serviceName,
+				origin_name AS originName, destination_name AS destinationName, arr_at AS arrAt
+			FROM trips WHERE run_date >= ?1 AND dep_at <= ?2 AND due IS NOT NULL AND status <> 'CANCELLED'`,
 		)
 		.bind(date, tick);
 }

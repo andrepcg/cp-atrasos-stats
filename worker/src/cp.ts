@@ -1,5 +1,6 @@
 /** CP travel API client. See the traps listed in shared/src/cp.ts. Everything CP sends is untrusted. */
-import { formatHm, parseHm, type StationRecord } from '@cp/shared';
+import { formatHm, parseHm, SERVICE_DAY_START_HOUR, type StationRecord } from '@cp/shared';
+import type { BoardEntry } from './boards.ts';
 import { entity, getJson, integerOf, isObject, statusOf, text, trainNumberOf, UpstreamError } from './http.ts';
 
 // ---------------------------------------------------------------- keys
@@ -49,6 +50,7 @@ export interface CpClient {
 	trains(): Promise<ListedTrain[]>;
 	stations(): Promise<StationRecord[]>;
 	timetable(trainNumber: number, date: string): Promise<TimetableAnswer>;
+	board(station: string, date: string): Promise<BoardEntry[]>;
 	/** x-ratelimit-remaining of the latest answer */
 	quota: number | null;
 }
@@ -80,6 +82,11 @@ export function cpClient(keys: Keys, fetcher: typeof fetch, stub?: string): CpCl
 			if (raw === OFF || raw === BAD) return raw as TimetableAnswer;
 			const timetable = parseTimetable(raw);
 			return timetable?.trainNumber === n ? { kind: 'ok', timetable } : BAD;
+		},
+		async board(station, date) {
+			const entries = parseBoard(await get('board', `/stations/${station}/timetable/${date}`));
+			if (!entries) throw new UpstreamError('CP board', 'unexpected payload');
+			return entries;
 		},
 	};
 	return client;
@@ -183,6 +190,23 @@ export function parseTimetable(raw: unknown): Timetable | null {
 		signature: status && fingerprint(seen.join()),
 		trivial: status !== null && trivial,
 	};
+}
+
+/** Null when it is no board. */
+export function parseBoard(raw: unknown): BoardEntry[] | null {
+	if (!isObject(raw) || !Array.isArray(raw.stationStops)) return null;
+	const out: BoardEntry[] = [];
+	for (const s of raw.stationStops) {
+		if (!isObject(s)) continue;
+		// a suppressed train has a delay of -1
+		const cancelled = isObject(s.supression);
+		const delay = cancelled ? null : minutes(s.delay);
+		const at = hm(s.departureTime) ?? hm(s.arrivalTime);
+		const trainNumber = trainNumberOf(s.trainNumber);
+		if (at === null || trainNumber === null) continue;
+		out.push({ trainNumber, delay: delay === null ? null : delay * 60, cancelled, smallHours: at < SERVICE_DAY_START_HOUR * 60 });
+	}
+	return out;
 }
 
 /** FNV-1a */

@@ -157,7 +157,7 @@ function Method() {
 					],
 					[
 						'Comboios em circulação e supressões',
-						'Vêm do comboios.live, consultado de 10 em 10 minutos. É daqui que saem a faixa «agora» da página inicial e o estado da rede ao longo do dia.',
+						'Vêm do comboios.live, consultado de 10 em 10 minutos. É daqui que saem a faixa «agora» da página inicial e o estado da rede ao longo do dia. Quando falha, usam-se os quadros de 18 estações da CP, por onde passam quase todos os comboios.',
 					],
 					[
 						'Publicação',
