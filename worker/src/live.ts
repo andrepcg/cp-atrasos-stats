@@ -31,7 +31,7 @@ export async function fetchVehicles(fetcher: typeof fetch, runDates: readonly st
 	if (!Array.isArray(list)) throw new UpstreamError('live feed', 'unexpected payload');
 	if (list.length > MAX_VEHICLES) throw new UpstreamError('live feed', 'suspiciously long');
 	const all = parseVehicles(list, runDates);
-	// an empty list is a quiet night, a list without one usable train is not
+	// an empty list may be a quiet night, see isDown(); a list without one usable train is not
 	if (!all.length && list.some((v) => isObject(v) && v.agencyId === 'CP')) throw new UpstreamError('live feed', 'no usable entries');
 	return all;
 }
@@ -87,7 +87,19 @@ export interface DayCount {
 	completed: number;
 	cancelled: number;
 	notStarted: number;
+	/** by the timetable */
+	underway: number;
 }
+
+/** With this many trains under way the feed cannot be empty: it lists even the cancelled ones. */
+const UNDERWAY_MIN = 5;
+
+/**
+ * An empty list is a quiet night, or a feed that is down: it is when the timetable has trains under
+ * way, and stays so until it shows a train again.
+ */
+export const isDown = (vehicles: readonly Vehicle[], counts: readonly DayCount[], wasDown: boolean): boolean =>
+	!vehicles.length && (wasDown || counts.reduce((n, c) => n + c.underway, 0) >= UNDERWAY_MIN);
 
 const quantile = (sorted: readonly number[], q: number): number | null => sorted[Math.floor(sorted.length * q)] ?? null;
 const average = (v: readonly number[]): number | null => (v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null);
@@ -95,12 +107,15 @@ const late = (v: readonly number[]): number => v.filter((d) => d >= ON_TIME_LIMI
 
 const SERIES_STEP_MIN = 15;
 
+/** `feed` is null while the live feed is down: then only the counts of the day are known. */
 export function summarise(
-	vehicles: readonly Vehicle[],
+	feed: readonly Vehicle[] | null,
 	counts: readonly DayCount[],
 	before: TodayResponse | null,
 	clock: Clock,
 ): { snapshot: Snapshot; today: TodayResponse } {
+	const vehicles = feed ?? [];
+	const known = <T>(v: T): T | null => (feed ? v : null);
 	const trains: Record<string, LiveTrain> = {};
 	for (const { trainNumber: n, run, status, delay } of vehicles) {
 		if (!(trains[n] && trains[n].run > run)) trains[n] = { run, status, delay };
@@ -133,26 +148,26 @@ export function summarise(
 	}
 	delays.sort((a, b) => a - b);
 	moving.sort((a, b) => b.delay - a.delay || a.trainNumber - b.trainNumber);
-	const stats = { avgDelay: average(delays), medianDelay: quantile(delays, 0.5), maxDelay: delays.at(-1) ?? null, delayed5: late(delays) };
+	const stats = { avgDelay: average(delays), medianDelay: quantile(delays, 0.5), maxDelay: delays.at(-1) ?? null, delayed5: known(late(delays)) };
 
 	const series = before?.runDate === clock.day ? [...before.series] : [];
 	const slot = (tick: number) => Math.floor(tick / SERIES_STEP_MIN);
 	const last = series.at(-1);
-	if (!last || slot(Date.parse(last.ts) / 60_000) < slot(clock.tick)) {
-		series.push({ ts: clock.iso, running, medianDelay: stats.medianDelay, delayed5: stats.delayed5 });
+	if (feed && (!last || slot(Date.parse(last.ts) / 60_000) < slot(clock.tick))) {
+		series.push({ ts: clock.iso, running, medianDelay: stats.medianDelay, delayed5: late(delays) });
 	}
 
 	return {
 		snapshot: {
 			tick: clock.tick,
 			// "cancelled" is the count of the day so far: the feed drops cancelled trains after a while
-			stats: { running, cancelled: day.cancelled, ...stats, p90Delay: quantile(delays, 0.9) },
+			stats: { running: known(running), cancelled: day.cancelled, ...stats, p90Delay: quantile(delays, 0.9) },
 			trains,
 		},
 		today: {
 			runDate: clock.day,
 			updatedAt: clock.iso,
-			running,
+			running: known(running),
 			...day,
 			...stats,
 			worst: moving.slice(0, 10).map(
@@ -171,9 +186,9 @@ export function summarise(
 				.map(([code, s]) => ({
 					code,
 					name: s.name,
-					running: s.running,
+					running: known(s.running),
 					avgDelay: average(s.delays),
-					delayed5: late(s.delays),
+					delayed5: known(late(s.delays)),
 					cancelled: s.cancelled,
 				})),
 			series,

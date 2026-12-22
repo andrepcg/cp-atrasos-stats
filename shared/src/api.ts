@@ -6,7 +6,8 @@ export interface TodayResponse {
 	runDate: string;
 	/** UTC ISO of the last successful tick */
 	updatedAt: string;
-	running: number;
+	/** null while the live feed is down, like everything else about running trains */
+	running: number | null;
 	completed: number;
 	cancelled: number;
 	notStarted: number;
@@ -15,11 +16,11 @@ export interface TodayResponse {
 	medianDelay: number | null;
 	maxDelay: number | null;
 	/** running trains at least 5 min late */
-	delayed5: number;
+	delayed5: number | null;
 	/** up to 10 most delayed running trains, worst first */
 	worst: TodayTrain[];
-	byService: { code: string; name: string; running: number; avgDelay: number | null; delayed5: number; cancelled: number }[];
-	/** one point per 15 min since the service day started */
+	byService: { code: string; name: string; running: number | null; avgDelay: number | null; delayed5: number | null; cancelled: number }[];
+	/** one point per 15 min since the service day started, none while the live feed is down */
 	series: { ts: string; running: number; medianDelay: number | null; delayed5: number }[];
 }
 
@@ -41,6 +42,8 @@ export interface HealthResponse {
 	consecutiveFailures: number;
 	/** HTTP status of the last failing CP call, null when it was not an HTTP failure */
 	lastUpstreamStatus: number | null;
+	/** last time the live feed had usable data */
+	lastLiveSuccess: string | null;
 }
 
 /**

@@ -387,6 +387,45 @@ describe('the two sides are independent', () => {
 		expect(rows(`SELECT count(*) AS n FROM network_minute WHERE ts >= '2026-12-16T05:00'`)).toEqual([{ n: 30 }]);
 	});
 
+	describe('when the live feed is empty while trains run', () => {
+		const empty = (async (url: string, init: RequestInit) => (url.includes('/api/vehicles') ? (cp.calls.live++, Response.json({ vehicles: [] })) : cp.fetch(url, init))) as typeof fetch;
+		const emptyUntil = async (hm: string) => {
+			while (now < ms(hm)) await run(empty);
+		};
+
+		it('stores no zeros, says so, and recovers', async () => {
+			for (let n = 1; n <= 6; n++) cp.add(n, DAY, '10:00', [0, 0, 0, 0, 0, 0, 0]);
+			await until('09:55');
+			expect(health().ok).toBe(true);
+			const calls = cp.calls.live;
+			await emptyUntil('10:40');
+			expect(cp.calls.live - calls).toBeLessThanOrEqual(5); // still every 10 min
+			expect(memory().liveDown).toBe(true);
+			expect(JSON.parse(stateOf('today')!)).toMatchObject({ running: null, delayed5: null });
+			// a row a minute all the same: the collector was at work
+			expect(rows("SELECT count(*) AS n, count(running) AS known, count(delayed_5m) AS late FROM network_minute WHERE ts >= '2026-12-16T10:15' AND ts < '2026-12-16T10:40'")).toEqual([{ n: 25, known: 0, late: 0 }]);
+			await emptyUntil('12:30');
+			// nothing runs any more, yet the feed has not shown that it works
+			expect(memory().liveDown).toBe(true);
+			expect(health()).toMatchObject({ ok: false, consecutiveFailures: 0, lastSuccess: '2026-12-16T12:29:00.000Z' });
+			cp.add(9, DAY, '12:00', Array(60).fill(0));
+			await until('12:45');
+			expect(memory().liveDown).toBe(false);
+			expect(health().ok).toBe(true);
+			expect(rows("SELECT running FROM network_minute WHERE ts = '2026-12-16T12:44:00.000Z'")).toEqual([{ running: 1 }]);
+		});
+
+		it('does not hold it against trains that repeat the delays of the day before', async () => {
+			const PREV = '2026-12-15';
+			for (let n = 1; n <= 6; n++) for (const d of [PREV, DAY]) cp.add(n, d, '10:00', [0, 0, 0]);
+			now = ms('04:00', PREV);
+			await until('12:00', PREV);
+			while (now < ms('12:00')) await run(empty);
+			await emptyUntil('16:00');
+			for (let n = 1; n <= 6; n++) expect(trip(n)).toMatchObject({ status: 'COMPLETED', delay: 0 });
+		});
+	});
+
 	it('reads the live feed every 10 min', async () => {
 		cp.add(1, DAY, '10:00');
 		await until('08:01');

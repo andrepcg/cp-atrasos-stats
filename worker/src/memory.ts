@@ -27,6 +27,8 @@ export interface Memory {
 	// live feed
 	liveSuccess: string | null;
 	liveFails: number;
+	/** the feed was empty while trains were running, and has shown none since */
+	liveDown: boolean;
 	/** no live call before this tick */
 	liveRetry: number;
 	/** ticks of the successful reads of the last day or so */
@@ -52,6 +54,7 @@ const EMPTY: Memory = {
 	rosterDate: '',
 	liveSuccess: null,
 	liveFails: 0,
+	liveDown: false,
 	liveRetry: 0,
 	liveReads: [],
 };
@@ -73,8 +76,8 @@ const LIVE_OK_MS = 2 * 3_600_000;
 const LIST_OK_MS = 3 * 86_400_000;
 
 /**
- * The fields describe the CP side. `ok` also needs the live feed and a current train list, so
- * "not ok" with a recent lastSuccess and no failures means that one of those two is what is down.
+ * All fields but lastLiveSuccess describe the CP side. `ok` also needs the live feed and a current
+ * train list: "not ok" with both successes recent means that the list is what is missing.
  */
 export function healthOf(memory: string | undefined, now: number): HealthResponse {
 	const m = readMemory(memory);
@@ -85,5 +88,6 @@ export function healthOf(memory: string | undefined, now: number): HealthRespons
 		lastAttempt: m.lastAttempt,
 		consecutiveFailures: m.consecutiveFailures,
 		lastUpstreamStatus: m.lastUpstreamStatus,
+		lastLiveSuccess: m.liveSuccess,
 	};
 }

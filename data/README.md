@@ -56,10 +56,10 @@ O dia do ficheiro é o dia de serviço, das 04:00 às 04:00 do dia seguinte (hor
 | Coluna | Tipo | Significado |
 |---|---|---|
 | `ts` | data e hora UTC | minuto a que a linha se refere; os valores vêm de leituras feitas de 10 em 10 minutos, repetidas até à seguinte |
-| `running` | inteiro | comboios em circulação |
+| `running` | inteiro | comboios em circulação; vazio quando os dados em direto falharam |
 | `cancelled` | inteiro | suprimidos até esse minuto |
 | `avg_delay_s`, `median_delay_s`, `p90_delay_s`, `max_delay_s` | segundos | atraso dos comboios em circulação |
-| `delayed_5m` | inteiro | em circulação com 5 minutos ou mais de atraso |
+| `delayed_5m` | inteiro | em circulação com 5 minutos ou mais de atraso; vazio quando os dados em direto falharam |
 
 ## stations
 
@@ -84,6 +84,8 @@ O dia do ficheiro é o dia de serviço, das 04:00 às 04:00 do dia seguinte (hor
   [comboios.live](https://comboios.live).
 - A recolha pode falhar, e a CP não permite consultar dias passados: o que se perde não volta.
   Um dia com poucos registos em `network` é um dia mal observado, não um dia sem atrasos.
+- O comboios.live não indicou comboios entre 2026-12-19 18:16 e 2026-12-21 19:36 UTC, nem a
+  partir de 2026-12-21 20:16 UTC. Nesses dias pode haver mais comboios `UNTRACKED` do que o normal.
 - O atraso por paragem pode ser uma previsão que nunca foi corrigida pela CP, sobretudo em
   comboios que não chegaram a `COMPLETED`.
 - Comboios que passam a meia-noite ficam no dia em que partiram.

@@ -22,8 +22,14 @@ export function LiveStrip({ today, startOpen = false }: { today: TodayResponse |
 						{stale ? 'Última leitura' : 'Agora'} <span className="tabular font-medium text-plate-ink-2">{formatClock(today.updatedAt)}</span>
 					</h2>
 					<ul className="order-last flex w-full flex-wrap justify-between gap-x-3 sm:gap-x-6 gap-y-1 text-[0.95rem] text-plate-ink-2 sm:justify-start md:order-none md:w-auto">
-						<Count n={today.running} one="em circulação" many="em circulação" />
-						<Count n={today.delayed5} one="atrasado" many="atrasados" />
+						{today.running === null || today.delayed5 === null ? (
+							<li>Sem dados em direto: não sabemos que comboios circulam agora</li>
+						) : (
+							<>
+								<Count n={today.running} one="em circulação" many="em circulação" />
+								<Count n={today.delayed5} one="atrasado" many="atrasados" />
+							</>
+						)}
 						<Count n={today.cancelled} one="suprimido" many="suprimidos" />
 					</ul>
 					{worst && (

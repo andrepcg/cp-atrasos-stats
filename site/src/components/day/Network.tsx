@@ -51,7 +51,7 @@ export function Network({ slots, all }: { slots: Slots; all: DayFile['all'] }) {
 					formatter: (items: { dataIndex: number }[]) => {
 						const s = slots[items[0]?.dataIndex ?? -1];
 						if (!s) return '';
-						if (!s.sample) return tooltip(clock(s.at), [], 'Sem dados: a recolha falhou');
+						if (!s.sample) return tooltip(clock(s.at), [], 'Sem dados em direto');
 						return tooltip(clock(s.at), [
 							{ label: 'Comboios em circulação', value: formatInt(s.sample.running) },
 							{ color: t.delay[2], label: 'com 5 min ou mais', value: formatInt(s.sample.delayed5) },

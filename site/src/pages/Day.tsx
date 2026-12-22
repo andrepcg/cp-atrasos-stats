@@ -113,6 +113,8 @@ function Profile({ day, meta }: { day: DayFile; meta: MetaFile }) {
 				.slice(0, WORST),
 		[trips],
 	);
+	/** with less, the worst moment may well be one nobody saw */
+	const seen = slots.filter((s) => s.sample).length >= slots.length / 2;
 	const peak = slots.reduce<Sample | null>((p, s) => (s.sample && s.sample.delayed5 > (p?.delayed5 ?? 0) ? s.sample : p), null);
 
 	if (coverage.status === 'missing' && trips.length === 0)
@@ -176,7 +178,9 @@ function Profile({ day, meta }: { day: DayFile; meta: MetaFile }) {
 						id="hora"
 						title="Ao longo do dia"
 						finding={
-							peak ? (
+							!seen ? (
+								<p>Faltaram os dados em direto durante a maior parte do dia, por isso não sabemos qual foi o pior momento.</p>
+							) : peak ? (
 								<p>
 									O pior momento foi {atClock(peak.ts)}: <strong className="text-ink">{formatInt(peak.delayed5)}</strong>{' '}
 									{peak.delayed5 === 1 ? 'comboio atrasado' : 'comboios atrasados'} ao mesmo tempo, em {formatInt(peak.running)} em circulação.

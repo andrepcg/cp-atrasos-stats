@@ -51,15 +51,16 @@ export interface StationRecord {
 export interface NetworkMinute {
 	/** UTC ISO, floored to the minute */
 	ts: string;
-	running: number;
+	/** null while the live feed was down */
+	running: number | null;
 	cancelled: number;
 	/** delays of RUNNING trains, seconds */
 	avgDelay: number | null;
 	medianDelay: number | null;
 	p90Delay: number | null;
 	maxDelay: number | null;
-	/** running trains at least 5 min late */
-	delayed5: number;
+	/** running trains at least 5 min late, null while the live feed was down */
+	delayed5: number | null;
 }
 
 /**

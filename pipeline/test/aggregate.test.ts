@@ -288,6 +288,19 @@ describe('a small hand-computed archive', () => {
 	});
 });
 
+it('shows minutes without the live feed as holes, but counts them as collected', async () => {
+	const data = tempDir();
+	const date = '2026-01-05';
+	const blank = ticks('2026-01-05T05:00:00Z', 1200)
+		.split('\n')
+		.map((l, i) => (i < 600 ? l : `${l.split(',')[0]},,3,,,,,`));
+	putDay(data, date, { trips: simple(date, 1, 0), stops: simpleStops(date, 1, 0), network: blank.join('\n') });
+	const d = (await build(data)).read<DayFile>(`days/${date}.json`);
+	expect(d.coverage).toMatchObject({ status: 'ok', minutes: 1200 });
+	expect(d.network).toHaveLength(600 / 5);
+	expect(d.network.at(-1)!.ts).toBe('2026-01-05T14:55:00.000Z');
+});
+
 it('bins delays exactly like histBin', async () => {
 	const data = tempDir();
 	const delays = HIST_EDGES_MIN.flatMap((m) => [m * 60 - 1, m * 60, m * 60 + 1]);

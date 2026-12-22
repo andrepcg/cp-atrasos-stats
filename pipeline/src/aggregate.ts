@@ -559,11 +559,12 @@ async function build(
 				({ date, ...m }) => [date, m],
 			),
 		);
-		// the first tick of every 5 minutes, so that a skipped tick leaves no hole
+		// The first tick of every 5 minutes, so that a skipped tick leaves no hole. Ticks without
+		// `running` had no live feed: they count for the coverage, but are a hole here.
 		const network = await grouped<{ ms: number; running: number; medianDelay: number | null; delayed5: number }>(`
-			SELECT date::VARCHAR AS k, epoch_ms(ts)::DOUBLE AS ms, coalesce(running, 0) AS running,
+			SELECT date::VARCHAR AS k, epoch_ms(ts)::DOUBLE AS ms, running,
 				median_delay_s AS "medianDelay", coalesce(delayed_5m, 0) AS delayed5
-			FROM network QUALIFY row_number() OVER (PARTITION BY date, epoch_ms(ts) // 300000 ORDER BY ts) = 1
+			FROM network WHERE running IS NOT NULL QUALIFY row_number() OVER (PARTITION BY date, epoch_ms(ts) // 300000 ORDER BY ts) = 1
 			ORDER BY date, ts`);
 		const trips = groups<DayFile['trips'][number]>(`
 			SELECT run_date::VARCHAR AS k, n AS "trainNumber", svc AS "serviceCode", s.name AS "serviceName", a.name AS "originName",

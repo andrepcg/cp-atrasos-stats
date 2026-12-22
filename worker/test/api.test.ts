@@ -218,6 +218,7 @@ describe('/api', () => {
 			lastAttempt: '2026-12-16T12:00:00.000Z',
 			consecutiveFailures: 0,
 			lastUpstreamStatus: null,
+			lastLiveSuccess: '2026-12-16T11:55:00.000Z',
 		});
 	});
 });

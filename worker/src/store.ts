@@ -305,12 +305,13 @@ export function updateFromLive(db: D1Database, vehicles: readonly Vehicle[], iso
 	return db.prepare(UPDATE_LIVE).bind(JSON.stringify(rows), iso);
 }
 
-/** DayCount[]; scheduled trains that have not departed yet count as not started */
+/** DayCount[]; scheduled trains that have not departed yet count as not started, those between departure and arrival as under way */
 export function countDay(db: D1Database, date: string, tick: number): D1PreparedStatement {
 	return db
 		.prepare(
 			`SELECT service_code AS code, service_name AS name, sum(status = 'COMPLETED') AS completed,
-				sum(status = 'CANCELLED') AS cancelled, sum(status = 'NOT_STARTED' AND dep_at > ?2) AS notStarted
+				sum(status = 'CANCELLED') AS cancelled, sum(status = 'NOT_STARTED' AND dep_at > ?2) AS notStarted,
+				sum(status <> 'CANCELLED' AND dep_at <= ?2 AND arr_at > ?2) AS underway
 			FROM trips WHERE run_date = ?1 GROUP BY service_code, service_name`,
 		)
 		.bind(date, tick);

@@ -113,13 +113,13 @@ const networkPage = record<{ date: string; minutes: NetworkMinute[] }>({
 	minutes: list(
 		record<NetworkMinute>({
 			ts: instant,
-			running: integer,
+			running: maybe(integer),
 			cancelled: integer,
 			avgDelay: maybe(integer),
 			medianDelay: maybe(integer),
 			p90Delay: maybe(integer),
 			maxDelay: maybe(integer),
-			delayed5: integer,
+			delayed5: maybe(integer),
 		}),
 	),
 });

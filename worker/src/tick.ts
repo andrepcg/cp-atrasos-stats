@@ -5,7 +5,7 @@
 import { addDays, parseHm, type TodayResponse } from '@cp/shared';
 import { cpClient, fetchKeys, sameKeys, type CpClient, type Keys, type Timetable, type TimetableAnswer } from './cp.ts';
 import { UpstreamError } from './http.ts';
-import { fetchVehicles, FRESH_MIN, LIVE_EVERY_MIN, summarise, type DayCount, type Snapshot } from './live.ts';
+import { fetchVehicles, FRESH_MIN, isDown, LIVE_EVERY_MIN, summarise, type DayCount, type Snapshot } from './live.ts';
 import { readMemory, safeParse, type Memory } from './memory.ts';
 import { applyRead, backoff, CALLS_PER_TICK, clockAt, expired, planRun, plausibleDates, postpone, settledSignature, unfinished, watched, type Clock, type NewRun, type Run } from './rules.ts';
 import {
@@ -173,14 +173,19 @@ class Tick {
 				addToRoster(db, vehicles),
 				countDay(db, clock.day, clock.tick),
 			]);
-			const summary = summarise(vehicles, results[2]!.results as DayCount[], Array.isArray(today?.series) ? today : null, clock);
+			const counts = results[2]!.results as DayCount[];
+			const down = isDown(vehicles, counts, memory.liveDown);
+			const summary = summarise(down ? null : vehicles, counts, Array.isArray(today?.series) ? today : null, clock);
 			await this.commit([writeState(db, { live: JSON.stringify(summary.snapshot), today: JSON.stringify(summary.today) }, clock.iso)]);
 			this.snapshot = summary.snapshot;
-			memory.liveSuccess = clock.iso;
+			memory.liveDown = down;
 			memory.liveFails = 0;
-			memory.liveReads = [...memory.liveReads.filter((t) => t > clock.tick - KEEP_LIVE_READS_MIN), clock.tick];
 			memory.liveRetry = clock.tick + LIVE_EVERY_MIN;
 			this.result.live = vehicles.length;
+			// not a read: a train missing from it may well have run
+			if (down) return void this.failed(new UpstreamError('live feed', 'empty while trains are running'));
+			memory.liveSuccess = clock.iso;
+			memory.liveReads = [...memory.liveReads.filter((t) => t > clock.tick - KEEP_LIVE_READS_MIN), clock.tick];
 		} catch (e) {
 			const { retryAfter, refused } = this.failed(e);
 			memory.liveRetry = clock.tick + Math.max(retryAfter, backoff(refused ? 10 : 2, memory.liveFails++, 60));

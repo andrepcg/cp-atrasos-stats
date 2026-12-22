@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fetchVehicles, parseVehicles, summarise, type Vehicle } from '../src/live.ts';
+import { fetchVehicles, isDown, parseVehicles, summarise, type Vehicle } from '../src/live.ts';
 import { clockAt } from '../src/rules.ts';
 import real from './fixtures.json' with { type: 'json' };
 
@@ -66,11 +66,30 @@ describe('a broken feed', () => {
 	});
 });
 
+describe('an empty feed', () => {
+	const counts = (underway: number) => [{ code: '4', name: 'Regional', completed: 9, cancelled: 2, notStarted: 3, underway }];
+
+	it('is down when trains should be running, and until it shows one again', () => {
+		expect(isDown([], counts(4), false)).toBe(false);
+		expect(isDown([], counts(5), false)).toBe(true);
+		expect(isDown([], counts(0), true)).toBe(true);
+		expect(isDown(vehicles, counts(50), true)).toBe(false);
+	});
+
+	it('leaves everything about running trains unknown, but not the counts of the day', () => {
+		const before = summarise(vehicles, counts(5), null, clock).today;
+		const { snapshot, today } = summarise(null, counts(5), before, clockAt(Date.parse(clock.iso) + 30 * 60_000));
+		expect(snapshot.stats).toEqual({ running: null, cancelled: 2, avgDelay: null, medianDelay: null, p90Delay: null, maxDelay: null, delayed5: null });
+		expect(today).toMatchObject({ running: null, delayed5: null, medianDelay: null, completed: 9, cancelled: 2, notStarted: 3, worst: [], series: before.series });
+		expect(today.byService).toEqual([{ code: '4', name: 'Regional', running: null, avgDelay: null, delayed5: null, cancelled: 2 }]);
+	});
+});
+
 describe('summary', () => {
 	it('computes the network, the day and the worst trains', () => {
 		const counts = [
-			{ code: '1', name: 'Alfa Pendular', completed: 5, cancelled: 1, notStarted: 7 },
-			{ code: '45', name: 'Urbano de Lisboa', completed: 50, cancelled: 2, notStarted: 70 },
+			{ code: '1', name: 'Alfa Pendular', completed: 5, cancelled: 1, notStarted: 7, underway: 3 },
+			{ code: '45', name: 'Urbano de Lisboa', completed: 50, cancelled: 2, notStarted: 70, underway: 1 },
 		];
 		const { snapshot, today } = summarise(vehicles, counts, null, clock);
 		expect(snapshot).toMatchObject({
